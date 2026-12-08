@@ -25,8 +25,8 @@ struct RingeeTests {
 }
 
 struct AlarmWeekdayTests {
-    @Test func summaryForNoSelectionIsDaily() {
-        #expect(AlarmWeekday.summary(for: []) == "매일")
+    @Test func summaryForNoSelectionIsNoRepeat() {
+        #expect(AlarmWeekday.summary(for: []) == "반복 안 함")
     }
 
     @Test func summaryForAllDaysIsDaily() {
@@ -184,5 +184,121 @@ struct AlarmGroupTests {
         let general = AlarmItem(hour: 7, minute: 0, weekdays: AlarmWeekday.weekdays, label: "기상", sound: .bell)
         #expect(office.listSubtitle == "기상")
         #expect(general.listSubtitle == "기상, 주중")
+    }
+}
+
+/// 일반 알람 "반복 안 함" (#22)
+struct OneTimeAlarmTests {
+    private var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Seoul")!
+        return calendar
+    }
+
+    private func date(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int, _ second: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: second))!
+    }
+
+    @Test func generalAlarmKeepsEmptyWeekdays() {
+        let item = AlarmItem(hour: 7, minute: 0, weekdays: [], label: "기상", sound: .bell)
+        #expect(item.weekdays.isEmpty)
+        #expect(item.isOneTime)
+        #expect(item.repeatSummary == "반복 안 함")
+    }
+
+    @Test func commuteAlarmStillNormalizesEmptyWeekdays() {
+        for group in AlarmGroup.commuteGroups {
+            let item = AlarmItem(hour: 7, minute: 0, weekdays: [], label: "출근", sound: .bell, group: group)
+            #expect(item.weekdays == AlarmWeekday.everyDay)
+            #expect(!item.isOneTime)
+        }
+    }
+
+    @Test func repeatingGeneralAlarmIsNotOneTime() {
+        let item = AlarmItem(hour: 7, minute: 0, weekdays: [.monday], label: "기상", sound: .bell)
+        #expect(!item.isOneTime)
+    }
+
+    @Test func togglingAllowsEmptyOnlyWhenRequested() {
+        #expect(AlarmWeekday.toggling(.monday, in: [.monday], allowsEmpty: true).isEmpty)
+        #expect(AlarmWeekday.toggling(.monday, in: [.monday]) == [.monday])
+        #expect(AlarmWeekday.normalized([], allowsEmpty: true).isEmpty)
+    }
+
+    @Test func nextOccurrenceIsTodayBeforeAlarmTime() {
+        let item = AlarmItem(hour: 7, minute: 30, weekdays: [], label: "", sound: .bell)
+        #expect(item.nextOccurrence(after: date(2026, 11, 27, 6, 0), calendar: calendar) == date(2026, 11, 27, 7, 30))
+        #expect(item.nextOccurrence(after: date(2026, 11, 27, 7, 29, 59), calendar: calendar) == date(2026, 11, 27, 7, 30))
+    }
+
+    @Test func nextOccurrenceIsTomorrowAtOrAfterAlarmTime() {
+        let item = AlarmItem(hour: 7, minute: 30, weekdays: [], label: "", sound: .bell)
+        #expect(item.nextOccurrence(after: date(2026, 11, 27, 7, 30), calendar: calendar) == date(2026, 11, 28, 7, 30))
+        #expect(item.nextOccurrence(after: date(2026, 11, 27, 22, 0), calendar: calendar) == date(2026, 11, 28, 7, 30))
+    }
+
+    @Test func nextOccurrenceRollsOverMonthAndYear() {
+        let item = AlarmItem(hour: 0, minute: 0, weekdays: [], label: "", sound: .bell)
+        #expect(item.nextOccurrence(after: date(2026, 11, 30, 23, 59), calendar: calendar) == date(2026, 12, 1, 0, 0))
+        #expect(item.nextOccurrence(after: date(2026, 12, 31, 8, 0), calendar: calendar) == date(2027, 1, 1, 0, 0))
+    }
+
+    @Test func dateText() {
+        #expect(AlarmItem.dateText(for: date(2026, 11, 27, 7, 0), calendar: calendar) == "11월 27일 (금)")
+        #expect(AlarmItem.dateText(for: date(2027, 1, 1, 0, 0), calendar: calendar) == "1월 1일 (금)")
+    }
+
+    @Test func listSubtitleShowsNextDateForOneTimeAlarm() {
+        let oneTime = AlarmItem(hour: 7, minute: 0, weekdays: [], label: "기상", sound: .bell)
+        #expect(oneTime.listSubtitle(now: date(2026, 11, 26, 22, 0), calendar: calendar) == "기상, 11월 27일 (금)")
+        #expect(oneTime.listSubtitle(now: date(2026, 11, 27, 6, 0), calendar: calendar) == "기상, 11월 27일 (금)")
+        let repeating = AlarmItem(hour: 7, minute: 0, weekdays: AlarmWeekday.weekdays, label: "기상", sound: .bell)
+        #expect(repeating.listSubtitle(now: date(2026, 11, 26, 22, 0), calendar: calendar) == "기상, 주중")
+    }
+
+    @Test func oneTimeRoundTrips() throws {
+        let item = AlarmItem(hour: 7, minute: 0, weekdays: [], label: "기상", sound: .bell)
+        let decoded = try JSONDecoder().decode(AlarmItem.self, from: JSONEncoder().encode(item))
+        #expect(decoded == item)
+        #expect(decoded.isOneTime)
+    }
+
+    /// #10 ~ #18 사이에 저장된 빈 요일(= 매일 반복) 데이터는 그대로 매일 반복으로 읽는다.
+    @Test func legacyEmptyWeekdaysDecodeAsEveryDay() throws {
+        let json = """
+        {"id":"\(UUID().uuidString)","hour":7,"minute":0,"weekdays":[],"label":"기상","sound":"bell","isEnabled":true}
+        """
+        let item = try JSONDecoder().decode(AlarmItem.self, from: Data(json.utf8))
+        #expect(item.weekdays == AlarmWeekday.everyDay)
+        #expect(!item.isOneTime)
+    }
+
+    @Test func legacyAllDaysStaysAllDays() throws {
+        let json = """
+        {"id":"\(UUID().uuidString)","hour":7,"minute":0,"weekdays":[1,2,3,4,5,6,7],"label":"기상","sound":"bell","group":"general"}
+        """
+        let item = try JSONDecoder().decode(AlarmItem.self, from: Data(json.utf8))
+        #expect(item.weekdays == AlarmWeekday.everyDay)
+        #expect(item.repeatSummary == "매일")
+    }
+
+    @Test func oneTimeFlagIgnoredForCommuteGroup() throws {
+        let json = """
+        {"id":"\(UUID().uuidString)","hour":7,"minute":0,"weekdays":[],"label":"출근","sound":"bell","group":"office","oneTime":true}
+        """
+        let item = try JSONDecoder().decode(AlarmItem.self, from: Data(json.utf8))
+        #expect(item.weekdays == AlarmWeekday.everyDay)
+    }
+
+    @Test func firedOneTimeAlarmsAreDetected() {
+        let fired = AlarmItem(hour: 7, minute: 0, weekdays: [], label: "울림", sound: .bell)
+        let scheduled = AlarmItem(hour: 8, minute: 0, weekdays: [], label: "대기", sound: .bell)
+        let disabled = AlarmItem(hour: 9, minute: 0, weekdays: [], label: "꺼짐", sound: .bell, isEnabled: false)
+        let repeating = AlarmItem(hour: 10, minute: 0, label: "반복", sound: .bell)
+        let ids = AlarmStore.firedOneTimeIDs(
+            in: [fired, scheduled, disabled, repeating],
+            liveIDs: [scheduled.id]
+        )
+        #expect(ids == [fired.id])
     }
 }
