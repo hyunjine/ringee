@@ -1,0 +1,128 @@
+import Foundation
+import Testing
+@testable import Ringee
+
+/// 알람 시트의 편집 값 (#21)
+struct AlarmDraftTests {
+    private let officeMonTue = CommuteSchedule(office: [.monday, .tuesday])
+
+    @Test func switchingGroupKeepsSharedValues() {
+        let item = AlarmItem(
+            hour: 7, minute: 30, weekdays: [.monday], snoozeEnabled: false, snoozeMinutes: 5,
+            label: "기상", sound: .bell
+        )
+        var draft = AlarmDraft(editing: item, group: .general, commuteSchedule: officeMonTue)
+        draft.group = .office
+        draft.group = .home
+        #expect(draft.hour == 7 && draft.minute == 30)
+        #expect(draft.label == "기상")
+        #expect(draft.sound == .bell)
+        #expect(!draft.snoozeEnabled)
+        #expect(draft.snoozeMinutes == 5)
+        // 일반 요일도 다시 돌아오면 그대로다.
+        draft.group = .general
+        #expect(draft.selectedWeekdays == [.monday])
+    }
+
+    @Test func weekdayAreaFollowsGroup() {
+        var draft = AlarmDraft(editing: nil, group: .office, commuteSchedule: officeMonTue)
+        #expect(draft.chipDays == [.monday, .tuesday, .wednesday, .thursday, .friday])
+        #expect(draft.selectedWeekdays == [.monday, .tuesday])
+        draft.group = .home
+        #expect(draft.selectedWeekdays == [.wednesday, .thursday, .friday])
+        draft.group = .general
+        #expect(draft.chipDays == AlarmWeekday.allCases)
+        #expect(draft.selectedWeekdays == AlarmWeekday.everyDay)
+    }
+
+    @Test func togglingCommuteDayComplementsOtherGroup() {
+        var draft = AlarmDraft(editing: nil, group: .office, commuteSchedule: officeMonTue)
+        draft.toggle(.wednesday)
+        #expect(draft.selectedWeekdays == [.monday, .tuesday, .wednesday])
+        #expect(draft.effectiveSchedule.weekdays(for: .home) == [.thursday, .friday])
+        #expect(draft.silencedNotice == nil)
+        let change = draft.commuteWeekdaysChange
+        #expect(change?.group == .office)
+        #expect(change?.days == [.monday, .tuesday, .wednesday])
+    }
+
+    @Test func selectingAllWorkdaysSilencesOtherGroup() {
+        var draft = AlarmDraft(editing: nil, group: .office, commuteSchedule: officeMonTue)
+        for day in [AlarmWeekday.wednesday, .thursday, .friday] { draft.toggle(day) }
+        #expect(draft.silencedNotice == "재택 알람은 울리지 않아요")
+        draft.group = .home
+        #expect(draft.selectedWeekdays.isEmpty)
+        #expect(draft.silencedNotice == "재택 알람은 울리지 않아요")
+        // 출근 알람은 빈 요일로 저장하지 않는다 (저장소가 하위 그룹 요일로 맞춘다).
+        #expect(!draft.item.weekdays.isEmpty)
+        #expect(!draft.item.isOneTime)
+    }
+
+    @Test func commuteDaysCanAllBeCleared() {
+        var draft = AlarmDraft(editing: nil, group: .office, commuteSchedule: officeMonTue)
+        draft.toggle(.monday)
+        draft.toggle(.tuesday)
+        #expect(draft.selectedWeekdays.isEmpty)
+        #expect(draft.silencedNotice == "사무실 알람은 울리지 않아요")
+    }
+
+    @Test func noChangeWhenScheduleUntouched() {
+        var draft = AlarmDraft(editing: nil, group: .office, commuteSchedule: officeMonTue)
+        #expect(draft.commuteWeekdaysChange == nil)
+        draft.toggle(.wednesday)
+        draft.toggle(.wednesday)
+        #expect(draft.commuteWeekdaysChange == nil)
+    }
+
+    @Test func generalSaveCommitsPreviewedCommuteChange() {
+        var draft = AlarmDraft(editing: nil, group: .office, commuteSchedule: officeMonTue)
+        draft.toggle(.friday)
+        draft.group = .general
+        let change = draft.commuteWeekdaysChange
+        #expect(change?.group == .office)
+        #expect(change?.days == [.monday, .tuesday, .friday])
+    }
+
+    @Test func unsetScheduleDefaultsToAllWorkdaysForSelectedGroup() {
+        var draft = AlarmDraft(editing: nil, group: .home, commuteSchedule: nil)
+        #expect(draft.selectedWeekdays == AlarmWeekday.weekdays)
+        #expect(draft.silencedNotice == "사무실 알람은 울리지 않아요")
+        #expect(draft.commuteWeekdaysChange?.group == .home)
+        draft.group = .general
+        #expect(draft.commuteWeekdaysChange == nil)
+    }
+
+    @Test func generalDaysCanBeEmptyForOneTime() {
+        var draft = AlarmDraft(editing: nil, group: .general, commuteSchedule: nil)
+        for day in AlarmWeekday.allCases { draft.toggle(day) }
+        #expect(draft.selectedWeekdays.isEmpty)
+        #expect(draft.repeatSummary == "반복 안 함")
+        #expect(draft.item.isOneTime)
+    }
+
+    @Test func editingMovesAlarmToSelectedGroup() {
+        let item = AlarmItem(hour: 7, minute: 0, weekdays: [.monday], label: "기상", sound: .bell)
+        var draft = AlarmDraft(editing: item, group: .general, commuteSchedule: officeMonTue)
+        #expect(draft.group == .general)
+        draft.group = .home
+        #expect(draft.item.group == .home)
+        #expect(draft.item.weekdays == [.wednesday, .thursday, .friday])
+    }
+
+    @Test func newAlarmDefaults() {
+        let draft = AlarmDraft(editing: nil, group: .home, commuteSchedule: officeMonTue)
+        #expect(draft.group == .home)
+        #expect(draft.snoozeEnabled)
+        #expect(draft.snoozeMinutes == 9)
+        #expect(draft.label.isEmpty)
+    }
+
+    @Test func snoozeOptionsKeepUnlistedSavedValue() {
+        var draft = AlarmDraft(editing: nil, group: .general, commuteSchedule: nil)
+        #expect(draft.snoozeOptions == [1, 3, 5, 9, 10, 15])
+        draft.snoozeMinutes = 20
+        #expect(draft.snoozeOptions == [1, 3, 5, 9, 10, 15, 20])
+        draft.snoozeMinutes = 7
+        #expect(draft.snoozeOptions == [1, 3, 5, 7, 9, 10, 15])
+    }
+}

@@ -33,10 +33,10 @@ struct AlarmListView: View {
                 }
             }
             .sheet(item: $addRoute) { route in
-                AlarmEditView(group: route.group)
+                AlarmEditView(group: route.group, commuteSchedule: store.commuteSchedule)
             }
             .sheet(item: $editingItem) { item in
-                AlarmEditView(editing: item)
+                AlarmEditView(editing: item, commuteSchedule: store.commuteSchedule)
             }
             .alert(
                 "알람을 켜지 못했습니다",
