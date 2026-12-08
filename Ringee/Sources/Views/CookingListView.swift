@@ -107,7 +107,7 @@ struct CookingListView: View {
                     } onStop: {
                         withAnimation { store.stop(run.id) }
                     }
-                    .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20))
+                    .listRowInsets(EdgeInsets(top: 20, leading: 20, bottom: 20, trailing: 20))
                 }
             }
         } header: {
