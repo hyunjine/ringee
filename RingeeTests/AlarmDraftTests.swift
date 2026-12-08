@@ -32,7 +32,7 @@ struct AlarmDraftTests {
         #expect(draft.selectedWeekdays == [.wednesday, .thursday, .friday])
         draft.group = .general
         #expect(draft.chipDays == AlarmWeekday.allCases)
-        #expect(draft.selectedWeekdays == AlarmWeekday.everyDay)
+        #expect(draft.selectedWeekdays.isEmpty)
     }
 
     @Test func togglingCommuteDayComplementsOtherGroup() {
@@ -96,10 +96,51 @@ struct AlarmDraftTests {
 
     @Test func generalDaysCanBeEmptyForOneTime() {
         var draft = AlarmDraft(editing: nil, group: .general, commuteSchedule: nil)
-        for day in AlarmWeekday.allCases { draft.toggle(day) }
+        draft.toggle(.monday)
+        #expect(draft.selectedWeekdays == [.monday])
+        #expect(!draft.item.isOneTime)
+        // 마지막 요일도 해제해 다시 "반복 안 함" 으로 둘 수 있다.
+        draft.toggle(.monday)
         #expect(draft.selectedWeekdays.isEmpty)
         #expect(draft.repeatSummary == "반복 안 함")
         #expect(draft.item.isOneTime)
+    }
+
+    /// 새 일반 알람은 "반복 안 함" 으로 시작해 한 번만 울린다 (#57)
+    @Test func newGeneralAlarmDefaultsToOneTime() {
+        let draft = AlarmDraft(editing: nil, group: .general, commuteSchedule: nil)
+        #expect(draft.selectedWeekdays.isEmpty)
+        #expect(draft.repeatSummary == "반복 안 함")
+        #expect(draft.item.weekdays.isEmpty)
+        #expect(draft.item.isOneTime)
+    }
+
+    /// 새 출근 알람을 만들다가 일반으로 바꿔도 "반복 안 함" 이다 (#57)
+    @Test func newCommuteAlarmSwitchedToGeneralIsOneTime() {
+        var draft = AlarmDraft(editing: nil, group: .office, commuteSchedule: officeMonTue)
+        draft.group = .general
+        #expect(draft.repeatSummary == "반복 안 함")
+        #expect(draft.item.isOneTime)
+    }
+
+    /// 저장된 출근 알람을 편집하며 일반으로 바꾸면 출근 요일을 이어받지 않고 "반복 안 함" 에서 시작한다 (#57)
+    @Test func editingCommuteAlarmSwitchedToGeneralStartsOneTime() {
+        let item = AlarmItem(hour: 8, minute: 0, weekdays: [.monday, .tuesday], label: "", sound: .bell, group: .office)
+        var draft = AlarmDraft(editing: item, group: .office, commuteSchedule: officeMonTue)
+        draft.group = .general
+        #expect(draft.selectedWeekdays.isEmpty)
+        #expect(draft.repeatSummary == "반복 안 함")
+        #expect(draft.item.group == .general)
+        #expect(draft.item.isOneTime)
+    }
+
+    /// 저장된 일반 알람의 반복 요일은 그대로 불러온다
+    @Test func editingGeneralAlarmKeepsWeekdays() {
+        let item = AlarmItem(hour: 7, minute: 0, weekdays: AlarmWeekday.everyDay, label: "", sound: .bell, group: .general)
+        let draft = AlarmDraft(editing: item, group: .general, commuteSchedule: nil)
+        #expect(draft.selectedWeekdays == AlarmWeekday.everyDay)
+        #expect(draft.repeatSummary == "매일")
+        #expect(!draft.item.isOneTime)
     }
 
     @Test func editingMovesAlarmToSelectedGroup() {
