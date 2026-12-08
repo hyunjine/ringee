@@ -38,6 +38,7 @@ struct AlarmEditView: View {
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
+                .listSectionSpacing(.compact)
 
                 Section {
                     DatePicker("시간", selection: time, displayedComponents: .hourAndMinute)
@@ -47,10 +48,21 @@ struct AlarmEditView: View {
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
+                .listSectionSpacing(.compact)
 
-                weekdaySection
+                // 사무실 · 재택은 요일 칩이 레이블 · 사운드 카드 맨 위에 붙고 (디자인 08 사무실 · 재택),
+                // 일반은 "반복" + 요일 칩이 따로 카드를 이룬다 (디자인 08 일반).
+                if !draft.group.isCommute {
+                    Section {
+                        LabeledContent("반복", value: draft.repeatSummary)
+                        weekdayChips
+                    }
+                }
 
                 Section {
+                    if draft.group.isCommute {
+                        weekdayChips
+                    }
                     LabeledContent("레이블") {
                         TextField("알람", text: $draft.label)
                             .multilineTextAlignment(.trailing)
@@ -61,13 +73,14 @@ struct AlarmEditView: View {
                         LabeledContent("사운드", value: draft.sound.title)
                     }
                     Toggle("다시 알림", isOn: $draft.snoozeEnabled)
-                    Picker("다시 알림 연기 시간", selection: $draft.snoozeMinutes) {
-                        ForEach(draft.snoozeOptions, id: \.self) { minutes in
-                            Text("\(minutes)분").tag(minutes)
-                        }
+                    LabeledContent("다시 알림 연기 시간") {
+                        SnoozeMinutesPopup(selection: $draft.snoozeMinutes, options: draft.snoozeOptions)
                     }
-                    .pickerStyle(.menu)
                     .disabled(!draft.snoozeEnabled)
+                } footer: {
+                    if let notice = draft.silencedNotice {
+                        Text(notice)
+                    }
                 }
 
                 if editing != nil {
@@ -87,7 +100,9 @@ struct AlarmEditView: View {
                     .listRowInsets(EdgeInsets())
                 }
             }
-            .listSectionSpacing(.compact)
+            .listSectionSpacing(21) // 디자인: 카드 사이 21pt
+            // 디자인: 내비게이션 바 바로 아래(16pt)에 세그먼트가 온다. 첫 섹션 위 기본 여백을 없앤다.
+            .contentMargins(.top, 0, for: .scrollContent)
             .navigationTitle(draft.group.title)
             .navigationBarTitleDisplayMode(.inline)
             .animation(.default, value: draft.group)
@@ -123,23 +138,20 @@ struct AlarmEditView: View {
             }
             .interactiveDismissDisabled(isSaving)
         }
+        .presentationDragIndicator(.visible)
     }
 
-    /// 그룹별 요일 카드. 사무실 · 재택은 월–금 칩 + 울리지 않는 그룹 안내, 일반은 "반복" 행 + 일–토 칩.
-    @ViewBuilder
-    private var weekdaySection: some View {
-        Section {
-            if !draft.group.isCommute {
-                LabeledContent("반복", value: draft.repeatSummary)
-            }
-            WeekdayChips(days: draft.chipDays, selection: draft.selectedWeekdays) { day in
-                draft.toggle(day)
-            }
-        } footer: {
-            if let notice = draft.silencedNotice {
-                Text(notice)
-            }
+    /// 요일 칩 행. 사무실 · 재택은 월–금, 일반은 일–토.
+    private var weekdayChips: some View {
+        WeekdayChips(days: draft.chipDays, selection: draft.selectedWeekdays) { day in
+            draft.toggle(day)
         }
+        // 디자인: 사무실 · 재택 칩 행은 위아래 10pt, 일반은 "반복" 행 아래라 위 12pt · 아래 16pt.
+        .listRowInsets(
+            draft.group.isCommute
+                ? EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
+                : EdgeInsets(top: 12, leading: 16, bottom: 16, trailing: 16)
+        )
     }
 
     private var time: Binding<Date> {
@@ -198,7 +210,8 @@ private struct WeekdayChips: View {
     let onToggle: (AlarmWeekday) -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
+        // 디자인: 월–금 5칸은 22pt, 일–토 7칸은 10pt 간격으로 가운데 정렬한다.
+        HStack(spacing: days.count > 5 ? 10 : 22) {
             ForEach(days) { day in
                 let isSelected = selection.contains(day)
                 Button {
@@ -211,13 +224,38 @@ private struct WeekdayChips: View {
                         .background(Circle().fill(isSelected ? Color.accentColor : Color(.tertiarySystemFill)))
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: .infinity)
                 .accessibilityLabel("\(day.shortName)요일")
                 .accessibilityValue(isSelected ? "선택됨" : "선택 안 됨")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+    }
+}
+
+/// "다시 알림 연기 시간" 팝업 버튼 (디자인 `Popup Button`: 17pt Semibold 파란 값 + chevron.up.chevron.down).
+private struct SnoozeMinutesPopup: View {
+    @Binding var selection: Int
+    let options: [Int]
+
+    var body: some View {
+        Menu {
+            Picker("다시 알림 연기 시간", selection: $selection) {
+                ForEach(options, id: \.self) { minutes in
+                    Text("\(minutes)분").tag(minutes)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text("\(selection)분")
+                    .font(.body.weight(.semibold))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.footnote.weight(.semibold))
+            }
+        }
+        .accessibilityLabel("다시 알림 연기 시간")
+        .accessibilityValue("\(selection)분")
     }
 }
 
