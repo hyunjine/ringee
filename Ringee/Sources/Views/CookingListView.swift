@@ -83,7 +83,9 @@ struct CookingListView: View {
 
     private var list: some View {
         List {
-            runningSection
+            if store.showsRunningSection {
+                runningSection
+            }
             timersSection
         }
         .listStyle(.insetGrouped)
@@ -113,17 +115,19 @@ struct CookingListView: View {
         }
     }
 
-    /// 저장한 타이머. 비어 있으면 + 로 추가하라는 빈 상태를 보여 준다.
+    /// 저장한 타이머. 비어 있으면 섹션 대신 "저장된 타이머 없음" 빈 상태와 추가 버튼을 보여 준다. (#44)
+    @ViewBuilder
     private var timersSection: some View {
-        Section {
-            if store.timers.isEmpty {
-                RingeeContentUnavailableView(
-                    "내 요리 없음",
-                    systemImage: "timer",
-                    description: "+버튼을 눌러 요리 타이머를 추가해 보세요."
-                )
-                .cookingClearRow()
-            } else {
+        if store.timers.isEmpty {
+            Section {
+                emptyTimersView
+                    .padding(.horizontal, 20)
+                    .padding(.top, 60)
+                    .padding(.bottom, 20)
+                    .cookingClearRow()
+            }
+        } else {
+            Section {
                 ForEach(store.timers) { timer in
                     CookingTimerRow(timer: timer) {
                         editorRoute = .edit(timer)
@@ -134,9 +138,24 @@ struct CookingListView: View {
                 }
                 .onDelete { store.delete(atOffsets: $0) }
                 .onMove { store.move(fromOffsets: $0, toOffset: $1) }
+            } header: {
+                CookingSectionHeader(title: "내 요리")
             }
-        } header: {
-            CookingSectionHeader(title: "내 요리")
+        }
+    }
+
+    /// 디자인: 시스템 Content Unavailable 처럼 파란 Prominent 글래스 캡슐 버튼으로 추가 시트를 연다 (오른쪽 위 + 와 같은 동작).
+    private var emptyTimersView: some View {
+        RingeeContentUnavailableView(
+            "저장된 타이머 없음",
+            systemImage: "timer",
+            description: "라면, 달걀처럼 자주 만드는 요리 시간을 저장해 두면 한 번에 시작할 수 있어요."
+        ) {
+            Button("타이머 추가") {
+                editorRoute = .add
+            }
+            .buttonStyle(.glassProminent)
+            .font(.system(size: 17, weight: .medium))
         }
     }
 
