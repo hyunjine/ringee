@@ -10,8 +10,6 @@ nonisolated struct AlarmItem: Codable, Identifiable, Hashable, Sendable {
     /// 일반 그룹은 비어 있을 수 있고, 그때는 "반복 안 함" (다음에 오는 그 시각에 한 번만 울림) 이다.
     /// 출근 그룹은 항상 하나 이상이다.
     var weekdays: Set<AlarmWeekday>
-    /// 공휴일에는 울리지 않음.
-    var excludesHolidays: Bool
     var snoozeEnabled: Bool
     /// 다시 알림까지 기다리는 시간 (분)
     var snoozeMinutes: Int
@@ -29,7 +27,6 @@ nonisolated struct AlarmItem: Codable, Identifiable, Hashable, Sendable {
         hour: Int,
         minute: Int,
         weekdays: Set<AlarmWeekday> = AlarmWeekday.everyDay,
-        excludesHolidays: Bool = false,
         snoozeEnabled: Bool = true,
         snoozeMinutes: Int = AlarmItem.defaultSnoozeMinutes,
         label: String,
@@ -41,7 +38,6 @@ nonisolated struct AlarmItem: Codable, Identifiable, Hashable, Sendable {
         self.hour = hour
         self.minute = minute
         self.weekdays = AlarmWeekday.normalized(weekdays, allowsEmpty: group == .general)
-        self.excludesHolidays = excludesHolidays
         self.snoozeEnabled = snoozeEnabled
         self.snoozeMinutes = snoozeMinutes
         self.label = label
@@ -96,7 +92,7 @@ nonisolated struct AlarmItem: Codable, Identifiable, Hashable, Sendable {
     // MARK: - Codable
 
     private enum CodingKeys: String, CodingKey {
-        case id, hour, minute, weekdays, excludesHolidays, snoozeEnabled, snoozeMinutes, label, sound, isEnabled, group
+        case id, hour, minute, weekdays, snoozeEnabled, snoozeMinutes, label, sound, isEnabled, group
         /// 요일이 빈 것이 "반복 안 함" 이라는 표시. 이 키가 없던 예전 데이터의 빈 요일은 매일 반복이었다.
         case oneTime
     }
@@ -106,6 +102,7 @@ nonisolated struct AlarmItem: Codable, Identifiable, Hashable, Sendable {
         case date
     }
 
+    /// 예전 데이터의 `excludesHolidays`(공휴일 제외, 제거된 기능) 키는 읽지 않고 무시한다.
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -120,7 +117,6 @@ nonisolated struct AlarmItem: Codable, Identifiable, Hashable, Sendable {
             try container.decodeIfPresent(Set<AlarmWeekday>.self, forKey: .weekdays) ?? [],
             allowsEmpty: oneTime && group == .general
         )
-        excludesHolidays = try container.decodeIfPresent(Bool.self, forKey: .excludesHolidays) ?? false
         snoozeEnabled = try container.decodeIfPresent(Bool.self, forKey: .snoozeEnabled) ?? true
         snoozeMinutes = try container.decodeIfPresent(Int.self, forKey: .snoozeMinutes) ?? Self.defaultSnoozeMinutes
         // isEnabled 가 없던 예전 데이터는 켜진 알람으로 읽는다.
@@ -146,7 +142,6 @@ nonisolated struct AlarmItem: Codable, Identifiable, Hashable, Sendable {
         try container.encode(hour, forKey: .hour)
         try container.encode(minute, forKey: .minute)
         try container.encode(weekdays, forKey: .weekdays)
-        try container.encode(excludesHolidays, forKey: .excludesHolidays)
         try container.encode(snoozeEnabled, forKey: .snoozeEnabled)
         try container.encode(snoozeMinutes, forKey: .snoozeMinutes)
         try container.encode(label, forKey: .label)

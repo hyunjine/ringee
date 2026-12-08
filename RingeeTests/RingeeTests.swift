@@ -74,11 +74,32 @@ struct AlarmWeekdayTests {
 struct AlarmItemCodingTests {
     @Test func roundTrips() throws {
         let item = AlarmItem(
-            hour: 7, minute: 30, weekdays: AlarmWeekday.weekdays, excludesHolidays: true,
+            hour: 7, minute: 30, weekdays: AlarmWeekday.weekdays,
             snoozeEnabled: false, snoozeMinutes: 5, label: "기상", sound: .bell
         )
         let decoded = try JSONDecoder().decode(AlarmItem.self, from: JSONEncoder().encode(item))
         #expect(decoded == item)
+    }
+
+    /// 공휴일 제외 기능을 없애기 전에 저장한 `excludesHolidays` 키는 무시하고 읽으며, 다시 저장하면 빠진다.
+    @Test func ignoresLegacyExcludesHolidaysKey() throws {
+        let id = UUID()
+        let legacy: [String: Any] = [
+            "id": id.uuidString,
+            "hour": 7,
+            "minute": 30,
+            "weekdays": [2, 3],
+            "excludesHolidays": true,
+            "label": "기상",
+            "sound": "bell",
+        ]
+        let item = try JSONDecoder().decode(AlarmItem.self, from: JSONSerialization.data(withJSONObject: legacy))
+        #expect(item.id == id)
+        #expect(item.hour == 7 && item.minute == 30)
+        #expect(item.weekdays == [.monday, .tuesday])
+
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(item)) as? [String: Any]
+        #expect(encoded?["excludesHolidays"] == nil)
     }
 
     /// 1.0.0 MVP 가 저장한 날짜 기반 알람은 그 시각의 매일 반복 알람으로 옮겨진다.

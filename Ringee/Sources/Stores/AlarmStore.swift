@@ -112,7 +112,6 @@ final class AlarmStore {
                 hour: updated.hour,
                 minute: updated.minute,
                 weekdays: updated.weekdays,
-                excludesHolidays: updated.excludesHolidays,
                 snoozeEnabled: updated.snoozeEnabled,
                 snoozeMinutes: updated.snoozeMinutes,
                 label: updated.label,
@@ -132,7 +131,6 @@ final class AlarmStore {
                 hour: updated.hour,
                 minute: updated.minute,
                 weekdays: updated.weekdays,
-                excludesHolidays: updated.excludesHolidays,
                 snoozeEnabled: updated.snoozeEnabled,
                 snoozeMinutes: updated.snoozeMinutes,
                 label: updated.label,
@@ -254,7 +252,6 @@ final class AlarmStore {
     /// 알람 하나에 해당하는 AlarmKit 설정.
     /// "반복 안 함" 일반 알람은 다음에 오는 그 시각에 한 번만 울리고(울린 뒤 AlarmKit 에서 사라진다),
     /// 그 외에는 반복 요일(없으면 7일 모두)로 매주 반복해 울린 뒤에도 남는다.
-    /// TODO: 공휴일 제외(`excludesHolidays`)는 공휴일 데이터 출처가 정해지면 반영한다. (#4)
     private nonisolated static func configuration(for item: AlarmItem) -> AlarmManager.AlarmConfiguration<RingeeAlarmMetadata> {
         let schedule: Alarm.Schedule = item.isOneTime
             ? .fixed(item.nextOccurrence(after: .now))

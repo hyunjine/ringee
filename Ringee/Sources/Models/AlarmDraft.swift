@@ -12,7 +12,6 @@ nonisolated struct AlarmDraft: Equatable, Sendable {
     var sound: AlarmSound
     var snoozeEnabled: Bool
     var snoozeMinutes: Int
-    var excludesHolidays: Bool
     /// 일반 그룹일 때의 반복 요일. 출근 그룹으로 바꿨다 돌아와도 유지된다.
     var generalWeekdays: Set<AlarmWeekday>
     /// 출근 요일 미리 보기. nil 이면 아직 정하지 않은 상태다 (`effectiveSchedule` 참고).
@@ -38,7 +37,6 @@ nonisolated struct AlarmDraft: Equatable, Sendable {
         sound = item?.sound ?? .systemDefault
         snoozeEnabled = item?.snoozeEnabled ?? true
         snoozeMinutes = item?.snoozeMinutes ?? AlarmItem.defaultSnoozeMinutes
-        excludesHolidays = item?.excludesHolidays ?? false
         generalWeekdays = item?.group == .general ? item?.weekdays ?? [] : AlarmWeekday.everyDay
         self.commuteSchedule = commuteSchedule
         savedCommuteSchedule = commuteSchedule
@@ -118,7 +116,6 @@ nonisolated struct AlarmDraft: Equatable, Sendable {
             hour: hour,
             minute: minute,
             weekdays: weekdays,
-            excludesHolidays: excludesHolidays,
             snoozeEnabled: snoozeEnabled,
             snoozeMinutes: snoozeMinutes,
             label: label.trimmingCharacters(in: .whitespacesAndNewlines),
