@@ -119,7 +119,8 @@ struct AlarmListView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .contentMargins(.top, 11, for: .scrollContent)
+        // 디자인 `List` 위 여백 0: 내비게이션 바 바로 아래에서 "출근" 제목이 시작한다.
+        .contentMargins(.top, 3, for: .scrollContent)
     }
 
     @ViewBuilder
