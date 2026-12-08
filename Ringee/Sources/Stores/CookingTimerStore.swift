@@ -81,6 +81,16 @@ final class CookingTimerStore {
         persist()
     }
 
+    /// `sound` 를 쓰는 모음 타이머를 모두 `replacement` 로 바꾼다 (내 사운드를 지울 때, #52).
+    /// 이미 진행 중인 실행은 시작할 때의 사운드를 그대로 둔다.
+    func replaceSound(_ sound: AlarmSound, with replacement: AlarmSound) {
+        guard timers.contains(where: { $0.sound == sound }) else { return }
+        for index in timers.indices where timers[index].sound == sound {
+            timers[index].sound = replacement
+        }
+        persist()
+    }
+
     // MARK: - 실행 (#25)
 
     /// AlarmKit 상태 변경(울림 · 끄기 · Live Activity 에서 일시정지 · 재개)을 구독한다. 여러 번 불러도 한 번만 구독한다.

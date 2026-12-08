@@ -6,6 +6,7 @@ import SwiftUI
 /// `editing` 이 있으면 그 알람을 편집하고(그룹을 바꾸면 그 그룹으로 옮긴다), 없으면 `group` 으로 새 알람을 추가한다.
 struct AlarmEditView: View {
     @Environment(AlarmStore.self) private var store
+    @Environment(CustomSoundStore.self) private var customSounds
     @Environment(\.dismiss) private var dismiss
 
     private let editing: AlarmItem?
@@ -70,7 +71,7 @@ struct AlarmEditView: View {
                     NavigationLink {
                         SoundPickerView(selection: $draft.sound)
                     } label: {
-                        LabeledContent("사운드", value: draft.sound.title)
+                        LabeledContent("사운드", value: customSounds.title(for: draft.sound))
                     }
                     Toggle("다시 알림", isOn: $draft.snoozeEnabled)
                     LabeledContent("다시 알림 연기 시간") {
@@ -262,4 +263,5 @@ private struct SnoozeMinutesPopup: View {
 #Preview {
     AlarmEditView(group: .office, commuteSchedule: CommuteSchedule(office: [.monday, .tuesday, .wednesday]))
         .environment(AlarmStore())
+        .environment(CustomSoundStore())
 }

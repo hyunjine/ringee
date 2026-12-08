@@ -49,6 +49,7 @@ let app = Target.target(
     resources: ["Ringee/Resources/**"],
     dependencies: [
         .target(name: "\(appName)Widget"),
+        .external(name: "YouTubeKit"),
     ]
 )
 

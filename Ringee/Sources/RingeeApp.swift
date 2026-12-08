@@ -4,12 +4,14 @@ import SwiftUI
 struct RingeeApp: App {
     @State private var store = AlarmStore()
     @State private var cookingStore = Self.makeCookingStore()
+    @State private var customSounds = CustomSoundStore()
 
     var body: some Scene {
         WindowGroup {
             RootTabView()
                 .environment(store)
                 .environment(cookingStore)
+                .environment(customSounds)
                 .task { store.startObserving() }
         }
     }
@@ -25,6 +27,18 @@ private struct RootTabView: View {
     #endif
 
     var body: some View {
+        #if DEBUG
+        if let mode = UserDefaults.standard.string(forKey: "soundDesignCheck") {
+            SoundDesignCheckView(mode: mode)
+        } else {
+            tabs
+        }
+        #else
+        tabs
+        #endif
+    }
+
+    private var tabs: some View {
         TabView(selection: $selection) {
             Tab("알람", systemImage: "alarm.fill", value: 0) {
                 AlarmListView()
