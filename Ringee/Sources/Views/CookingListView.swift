@@ -24,15 +24,12 @@ struct CookingListView: View {
     var body: some View {
         NavigationStack {
             list
-            .navigationTitle("요리")
-            .navigationBarTitleDisplayMode(.inline)
+            .glassNavigationTitle("요리")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("타이머 추가", systemImage: "plus") {
-                        editorRoute = .add
-                    }
-                    .buttonStyle(.borderedProminent)
+                    addButton
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
             .sheet(item: $editorRoute) { route in
                 CookingTimerEditView(route: route)
@@ -55,6 +52,22 @@ struct CookingListView: View {
             presentDesignCheckSheet()
             #endif
         }
+    }
+
+    /// 디자인: 44pt 파란 Prominent 글래스 원 + 19pt Semibold plus (알람 탭 + 와 같은 모양).
+    private var addButton: some View {
+        Button {
+            editorRoute = .add
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .glassEffect(.regular.tint(.blue).interactive(), in: .circle)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("타이머 추가")
     }
 
     #if DEBUG
@@ -83,7 +96,7 @@ struct CookingListView: View {
     private var runningSection: some View {
         Section {
             if store.runs.isEmpty {
-                CookingEmptyState(title: "진행 중인 타이머 없음")
+                RingeeContentUnavailableView("진행 중인 타이머 없음", systemImage: "timer")
                     .cookingClearRow()
             } else {
                 ForEach(store.runs) { run in
@@ -104,8 +117,9 @@ struct CookingListView: View {
     private var timersSection: some View {
         Section {
             if store.timers.isEmpty {
-                CookingEmptyState(
-                    title: "내 요리 없음",
+                RingeeContentUnavailableView(
+                    "내 요리 없음",
+                    systemImage: "timer",
                     description: "+버튼을 눌러 요리 타이머를 추가해 보세요."
                 )
                 .cookingClearRow()
@@ -163,36 +177,6 @@ private struct CookingSectionHeader: View {
             .padding(.bottom, 6)
             .listRowInsets(EdgeInsets())
             .accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// 섹션 안 빈 상태 (Ringee/Content Unavailable). 카드 없이 배경 위에 아이콘 · 제목 · 설명을 가운데 둔다.
-private struct CookingEmptyState: View {
-    let title: String
-    var description: String?
-
-    var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "timer")
-                .font(.system(size: 48))
-                .foregroundStyle(.secondary)
-                .frame(height: 57)
-                .accessibilityHidden(true)
-            VStack(spacing: 6) {
-                Text(title)
-                    .font(.system(size: 22, weight: .bold))
-                    .tracking(-0.26)
-                    .foregroundStyle(.primary)
-                if let description {
-                    Text(description)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
     }
 }
 
