@@ -224,7 +224,7 @@ private struct CookingTimerRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text(timer.timeText)
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color(uiColor: .secondaryLabel))
                 }
                 .font(.body)
                 .contentShape(.rect)
@@ -266,7 +266,7 @@ private struct CookingTimerRunRow: View {
                         .foregroundStyle(.orange)
                     Text(run.compactDurationText)
                         .font(.system(size: 15))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color(uiColor: .secondaryLabel))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
