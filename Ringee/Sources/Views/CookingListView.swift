@@ -39,8 +39,9 @@ struct CookingListView: View {
                     }
                 }
             }
-            // TODO: #24 — `editorRoute` 로 타이머 추가 · 편집 시트를 띄운다.
-            // .sheet(item: $editorRoute) { route in CookingTimerEditView(route: route) }
+            .sheet(item: $editorRoute) { route in
+                CookingTimerEditView(route: route)
+            }
             .alert(
                 "타이머를 실행할 수 없습니다",
                 isPresented: Binding(
