@@ -125,6 +125,7 @@ final class AlarmStore {
 
     // MARK: - Private
 
+    /// 저장된 알람 ID 만 본다 (요리 타이머 실행은 다시 등록하지 않는다).
     /// 저장돼 있지만 AlarmKit 에 없는 알람(예: 예전 버전의 한 번만 울리는 알람이 울리고 사라진 경우)을 다시 등록한다.
     /// 사용자가 꺼 둔 알람은 등록하지 않는다.
     private func restoreMissingAlarms() async {
@@ -224,6 +225,7 @@ final class AlarmStore {
 
     /// AlarmKit 알람 목록이 바뀌어도 저장된 알람은 지우지 않는다.
     /// 울린 알람도 사용자가 삭제하기 전까지 목록에 남는다.
+    /// AlarmKit 목록에는 요리 타이머 실행(`CookingTimerStore.runs`)도 섞여 있으므로, 저장된 알람 ID 만 다룬다.
     private func sync(with alarms: [Alarm]) {
         refreshItems()
     }

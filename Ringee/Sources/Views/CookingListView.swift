@@ -18,11 +18,13 @@ struct CookingListView: View {
 
     @Environment(CookingTimerStore.self) private var store
     @State private var editorRoute: EditorRoute?
+    /// 시작 · 일시정지 실패 메시지
+    @State private var runErrorMessage: String?
 
     var body: some View {
         NavigationStack {
             Group {
-                if store.timers.isEmpty {
+                if store.timers.isEmpty && store.runs.isEmpty {
                     emptyView
                 } else {
                     list
@@ -39,12 +41,24 @@ struct CookingListView: View {
             }
             // TODO: #24 — `editorRoute` 로 타이머 추가 · 편집 시트를 띄운다.
             // .sheet(item: $editorRoute) { route in CookingTimerEditView(route: route) }
+            .alert(
+                "타이머를 실행할 수 없습니다",
+                isPresented: Binding(
+                    get: { runErrorMessage != nil },
+                    set: { if !$0 { runErrorMessage = nil } }
+                )
+            ) {
+                Button("확인", role: .cancel) {}
+            } message: {
+                Text(runErrorMessage ?? "")
+            }
         }
+        .task { store.startObserving() }
     }
 
     private var list: some View {
         List {
-            // TODO: #25 — "진행 중" 섹션 (시작한 순서, 비면 "진행 중인 타이머 없음") 을 모음 위에 추가한다.
+            runningSection
             Section("모음") {
                 ForEach(store.timers) { timer in
                     CookingTimerRow(timer: timer) {
@@ -60,6 +74,28 @@ struct CookingListView: View {
         .listStyle(.insetGrouped)
     }
 
+    /// 진행 중 실행 (시작한 순서). 비어 있으면 빈 상태를 보여 준다.
+    private var runningSection: some View {
+        Section("진행 중") {
+            if store.runs.isEmpty {
+                ContentUnavailableView {
+                    Label("진행 중인 타이머 없음", systemImage: "timer")
+                } description: {
+                    Text("모음에서 ▶ 버튼을 눌러 타이머를 시작해 보세요.")
+                }
+                .padding(.vertical, -8)
+            } else {
+                ForEach(store.runs) { run in
+                    CookingTimerRunRow(run: run) {
+                        togglePause(run)
+                    } onStop: {
+                        withAnimation { store.stop(run.id) }
+                    }
+                }
+            }
+        }
+    }
+
     private var emptyView: some View {
         ContentUnavailableView {
             Label("저장된 타이머 없음", systemImage: "timer")
@@ -73,7 +109,25 @@ struct CookingListView: View {
     }
 
     private func start(_ timer: CookingTimer) {
-        // TODO: #25 — 타이머를 시작해 "진행 중" 섹션에 추가한다 (AlarmKit 카운트다운 + Live Activity).
+        Task {
+            do {
+                try await store.start(timer)
+            } catch {
+                runErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func togglePause(_ run: CookingTimerRun) {
+        do {
+            if run.isPaused {
+                try store.resume(run.id)
+            } else {
+                try store.pause(run.id)
+            }
+        } catch {
+            runErrorMessage = error.localizedDescription
+        }
     }
 }
 
@@ -112,6 +166,81 @@ private struct CookingTimerRow: View {
             .accessibilityLabel("\(timer.displayName) 시작")
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// 진행 중 한 줄. 레이블 · 남은 시간 · 전체 시간 · 진행 바 · 일시정지(재개) · 정지.
+private struct CookingTimerRunRow: View {
+    let run: CookingTimerRun
+    let onTogglePause: () -> Void
+    let onStop: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(run.label)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    remainingText
+                        .font(.system(size: 40, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.orange)
+                    Text(run.compactDurationText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button(action: onTogglePause) {
+                    Image(systemName: run.isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .disabled(run.isAlerting)
+                .accessibilityLabel(run.isPaused ? "\(run.label) 재개" : "\(run.label) 일시정지")
+
+                Button(action: onStop) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.glassProminent)
+                .buttonBorderShape(.circle)
+                .tint(.orange)
+                .accessibilityLabel("\(run.label) 정지")
+            }
+
+            progressBar
+                .tint(.orange)
+        }
+        .padding(.vertical, 4)
+    }
+
+    /// 카운트다운 중이면 초마다 줄어들고, 일시정지 · 울림 중이면 멈춘 값을 보여 준다.
+    @ViewBuilder
+    private var remainingText: some View {
+        if let interval = run.runningInterval {
+            Text(timerInterval: interval, countsDown: true)
+        } else {
+            Text(CookingTimer.timeText(seconds: run.remainingSeconds(at: .now)))
+        }
+    }
+
+    @ViewBuilder
+    private var progressBar: some View {
+        if let interval = run.runningInterval {
+            ProgressView(timerInterval: interval, countsDown: false) {
+                EmptyView()
+            } currentValueLabel: {
+                EmptyView()
+            }
+        } else {
+            ProgressView(value: run.progress(at: .now))
+        }
     }
 }
 
