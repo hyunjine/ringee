@@ -2,7 +2,7 @@ import Foundation
 
 /// 알람 시트에서 편집 중인 값. 저장 전까지 저장소에 반영하지 않는다.
 /// 그룹(사무실 · 재택 · 일반)을 바꿔도 시각 · 레이블 · 사운드 · 다시 알림 값은 그대로 두고, 요일 영역만 그 그룹 규칙을 따른다.
-/// - 사무실 · 재택: 하위 그룹이 소유한 요일(`CommuteSchedule`)을 미리 보기로 바꾸고, 저장할 때 저장소에 반영한다.
+/// - 사무실 · 재택: 하위 그룹이 소유한 요일(`CommuteSchedule`)을 미리 보기로 바꾸고, 그 그룹으로 저장할 때 저장소에 반영한다.
 /// - 일반: 알람의 반복 요일. 비우면 "반복 안 함".
 nonisolated struct AlarmDraft: Equatable, Sendable {
     var group: AlarmGroup
@@ -80,16 +80,13 @@ nonisolated struct AlarmDraft: Equatable, Sendable {
     var repeatSummary: String { AlarmWeekday.summary(for: generalWeekdays) }
 
     /// 저장할 때 저장소에 반영할 출근 요일 변경. 바뀐 것이 없으면 nil.
-    /// 출근 그룹으로 저장하면 그 하위 그룹 요일을, 일반 그룹으로 저장하면서 미리 보기만 바꿨다면 사무실 요일을 넘긴다
-    /// (`setting(_:for:)` 은 한쪽 요일로 다른 쪽이 정해지므로 어느 쪽을 넘겨도 같은 결과다).
+    /// 저장하는 그룹의 요일 변경만 반영한다: 출근 요일을 바꾼 뒤 일반으로 바꿔 저장하면 그 변경은 버린다.
+    /// (`setting(_:for:)` 은 한쪽 요일로 다른 쪽이 정해지므로, 사무실 · 재택을 오가며 바꿨어도 저장하는 그룹의 요일만 넘기면 된다.)
     var commuteWeekdaysChange: (days: Set<AlarmWeekday>, group: AlarmGroup)? {
-        if group.isCommute {
-            let schedule = effectiveSchedule
-            guard schedule != savedCommuteSchedule else { return nil }
-            return (schedule.weekdays(for: group), group)
-        }
-        guard let commuteSchedule, commuteSchedule != savedCommuteSchedule else { return nil }
-        return (commuteSchedule.weekdays(for: .office), .office)
+        guard group.isCommute else { return nil }
+        let schedule = effectiveSchedule
+        guard schedule != savedCommuteSchedule else { return nil }
+        return (schedule.weekdays(for: group), group)
     }
 
     // MARK: - 다시 알림

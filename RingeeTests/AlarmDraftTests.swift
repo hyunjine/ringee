@@ -74,13 +74,15 @@ struct AlarmDraftTests {
         #expect(draft.commuteWeekdaysChange == nil)
     }
 
-    @Test func generalSaveCommitsPreviewedCommuteChange() {
+    @Test func savingGeneralDiscardsCommuteChange() {
         var draft = AlarmDraft(editing: nil, group: .office, commuteSchedule: officeMonTue)
         draft.toggle(.friday)
         draft.group = .general
-        let change = draft.commuteWeekdaysChange
-        #expect(change?.group == .office)
-        #expect(change?.days == [.monday, .tuesday, .friday])
+        #expect(draft.commuteWeekdaysChange == nil)
+        // 다시 출근 그룹으로 돌아와 저장하면 그 그룹의 요일로 반영한다.
+        draft.group = .home
+        #expect(draft.commuteWeekdaysChange?.group == .home)
+        #expect(draft.commuteWeekdaysChange?.days == [.wednesday, .thursday])
     }
 
     @Test func unsetScheduleDefaultsToAllWorkdaysForSelectedGroup() {
