@@ -107,7 +107,7 @@ struct CookingTimerEditView: View {
     }
 
     private func delete() {
-        // TODO(#25): 이 타이머로 시작한 진행 중 타이머가 있으면 함께 정지한다.
+        // 이 타이머로 시작한 진행 중 실행은 store.delete 가 함께 정지한다.
         store.delete(id: draft.original.id)
         dismiss()
     }
