@@ -189,6 +189,11 @@ struct AlarmGroupTests {
         #expect(AlarmGroup.home.caption(weekdays: []) == "재택")
     }
 
+    @Test func accessibilityCaptionReadsWeekdays() {
+        #expect(AlarmGroup.office.accessibilityCaption(weekdays: [.thursday, .monday, .tuesday]) == "사무실, 월 화 목요일")
+        #expect(AlarmGroup.home.accessibilityCaption(weekdays: []) == "재택")
+    }
+
     @Test func listSubtitleDependsOnGroup() {
         let office = AlarmItem(
             hour: 7, minute: 0, weekdays: AlarmWeekday.weekdays, label: "기상", sound: .bell, group: .office

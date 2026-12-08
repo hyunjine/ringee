@@ -35,6 +35,12 @@ final class AlarmStore {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.authorizationState = manager.authorizationState
+        #if DEBUG
+        if Self.usesSampleData {
+            loadSampleData()
+            return
+        }
+        #endif
         loadSavedItems()
         loadCommuteSchedule()
         if let alarms = try? manager.alarms {
@@ -46,6 +52,10 @@ final class AlarmStore {
 
     /// AlarmKit 의 알람 · 권한 변경을 구독하고, 빠진 알람을 다시 등록한다.
     func startObserving() {
+        #if DEBUG
+        // 샘플 데이터는 화면 확인용이라 AlarmKit 에 등록하지 않는다.
+        if Self.usesSampleData { return }
+        #endif
         guard observationTasks.isEmpty else { return }
         observationTasks.append(Task { [weak self] in
             // 예전 데이터에서 정한 출근 요일을 알람에 반영한 뒤, 빠진 알람을 다시 등록한다.
@@ -379,4 +389,26 @@ final class AlarmStore {
             defaults.removeObject(forKey: commuteScheduleKey)
         }
     }
+
+    // MARK: - Sample data (DEBUG)
+
+    #if DEBUG
+    /// `-RingeeSampleAlarms` 실행 인자가 있으면 저장소 대신 디자인 확인용 샘플 알람을 보여 준다 (저장 · AlarmKit 등록 안 함).
+    static var usesSampleData: Bool {
+        ProcessInfo.processInfo.arguments.contains("-RingeeSampleAlarms")
+    }
+
+    private func loadSampleData() {
+        let samples = [
+            AlarmItem(hour: 7, minute: 0, label: "출발 준비", sound: .morning, group: .office),
+            AlarmItem(hour: 7, minute: 0, label: "출발 준비", sound: .morning, group: .office),
+            AlarmItem(hour: 8, minute: 0, label: "기상", sound: .systemDefault, group: .home),
+            AlarmItem(hour: 7, minute: 0, weekdays: AlarmWeekday.weekdays, label: "기상", sound: .bell, group: .general),
+            AlarmItem(hour: 13, minute: 30, weekdays: [], label: "점심 약속", sound: .chime, isEnabled: false, group: .general),
+        ]
+        savedItems = Dictionary(uniqueKeysWithValues: samples.map { ($0.id, $0) })
+        commuteSchedule = CommuteSchedule(office: [.monday, .tuesday, .thursday])
+        refreshItems()
+    }
+    #endif
 }
