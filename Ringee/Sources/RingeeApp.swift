@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct RingeeApp: App {
     @State private var store = AlarmStore()
-    @State private var cookingStore = CookingTimerStore()
+    @State private var cookingStore = Self.makeCookingStore()
 
     var body: some Scene {
         WindowGroup {
@@ -17,12 +17,19 @@ struct RingeeApp: App {
 
 /// 앱 루트 탭. 알람 · 요리 두 탭을 둔다.
 private struct RootTabView: View {
+    #if DEBUG
+    /// `-cookingDesignCheck` 로 실행하면 요리 탭으로 시작한다.
+    @State private var selection = UserDefaults.standard.string(forKey: "cookingDesignCheck") == nil ? 0 : 1
+    #else
+    @State private var selection = 0
+    #endif
+
     var body: some View {
-        TabView {
-            Tab("알람", systemImage: "alarm.fill") {
+        TabView(selection: $selection) {
+            Tab("알람", systemImage: "alarm.fill", value: 0) {
                 AlarmListView()
             }
-            Tab("요리", systemImage: "frying.pan.fill") {
+            Tab("요리", systemImage: "frying.pan.fill", value: 1) {
                 CookingListView()
             }
         }

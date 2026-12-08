@@ -174,6 +174,15 @@ final class CookingTimerStore {
         persistRuns()
     }
 
+    #if DEBUG
+    /// 디자인 확인용 샘플 데이터. 시스템 타이머를 등록하지 않고 목록만 채운다 (저장하지 않음).
+    func seedForDesignCheck(timers: [CookingTimer], runs: [CookingTimerRun]) {
+        self.timers = timers
+        self.runs = runs.sortedByStart()
+        unconfirmedRunIDs.formUnion(runs.map(\.id))
+    }
+    #endif
+
     // MARK: - Private
 
     private func load() {
