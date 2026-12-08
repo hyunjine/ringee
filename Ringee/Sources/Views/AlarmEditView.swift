@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 알람의 시간 · 반복 요일 · 레이블 · 사운드 · 다시 알림을 정하고 저장한다.
 /// `editing` 이 있으면 그 알람을 편집하고, 없으면 새 알람을 추가한다.
-/// 날짜는 고르지 않는다. 반복 요일이 없으면 매일 울린다.
+/// 날짜는 고르지 않는다. 일반 그룹은 요일을 모두 해제하면 "반복 안 함" (다음에 오는 그 시각에 한 번) 이다.
 struct AlarmEditView: View {
     @Environment(AlarmStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -46,7 +46,7 @@ struct AlarmEditView: View {
 
                 Section {
                     LabeledContent("반복", value: AlarmWeekday.summary(for: weekdays))
-                    WeekdayChips(selection: $weekdays)
+                    WeekdayChips(selection: $weekdays, allowsEmpty: !group.isCommute)
                     Toggle("공휴일 제외", isOn: $excludesHolidays)
                 }
 
@@ -140,16 +140,18 @@ struct AlarmEditView: View {
     }
 }
 
-/// 일 ~ 토 원형 요일 칩. 여러 요일을 선택할 수 있고, 마지막 남은 요일은 해제되지 않는다.
+/// 일 ~ 토 원형 요일 칩. 여러 요일을 선택할 수 있다.
+/// `allowsEmpty` 가 false 면 마지막 남은 요일은 해제되지 않는다.
 private struct WeekdayChips: View {
     @Binding var selection: Set<AlarmWeekday>
+    var allowsEmpty = false
 
     var body: some View {
         HStack {
             ForEach(AlarmWeekday.allCases) { day in
                 let isSelected = selection.contains(day)
                 Button {
-                    selection = AlarmWeekday.toggling(day, in: selection)
+                    selection = AlarmWeekday.toggling(day, in: selection, allowsEmpty: allowsEmpty)
                 } label: {
                     Text(day.shortName)
                         .font(.headline)

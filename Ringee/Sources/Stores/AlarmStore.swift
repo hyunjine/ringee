@@ -25,13 +25,19 @@ final class AlarmStore {
 
     /// 저장된 알람 (AlarmKit 에 아직 남아 있는지와 상관없이)
     private var savedItems: [UUID: AlarmItem] = [:]
+    /// AlarmKit 에 등록 중인 알람. 등록이 끝나기 전에 온 알람 목록에 없더라도 울린 것으로 보지 않는다.
+    @ObservationIgnored private var registeringIDs: Set<UUID> = []
     @ObservationIgnored private var observationTasks: [Task<Void, Never>] = []
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.authorizationState = manager.authorizationState
         loadSavedItems()
-        sync(with: (try? manager.alarms) ?? [])
+        if let alarms = try? manager.alarms {
+            sync(with: alarms)
+        } else {
+            refreshItems()
+        }
     }
 
     /// AlarmKit 의 알람 · 권한 변경을 구독하고, 빠진 알람을 다시 등록한다.
@@ -128,16 +134,16 @@ final class AlarmStore {
     // MARK: - Private
 
     /// 저장돼 있지만 AlarmKit 에 없는 알람(예: 예전 버전의 한 번만 울리는 알람이 울리고 사라진 경우)을 다시 등록한다.
-    /// 사용자가 꺼 둔 알람은 등록하지 않는다.
+    /// 사용자가 꺼 둔 알람과 "반복 안 함" 알람은 등록하지 않는다 (울린 "반복 안 함" 알람은 `sync` 에서 꺼진다).
     private func restoreMissingAlarms() async {
         guard manager.authorizationState == .authorized else { return }
         let liveIDs = Set(((try? manager.alarms) ?? []).map(\.id))
-        for item in savedItems.values where item.isEnabled && !liveIDs.contains(item.id) {
+        for item in savedItems.values where item.isEnabled && !item.isOneTime && !liveIDs.contains(item.id) {
             _ = try? await AlarmManager.shared.schedule(id: item.id, configuration: Self.configuration(for: item))
         }
     }
 
-    /// AlarmKit 에 매주 반복 알람으로 등록하고 로컬 목록에 저장한다.
+    /// AlarmKit 에 등록하고 로컬 목록에 저장한다. 반복 요일이 있으면 매주 반복, "반복 안 함" 이면 다음에 오는 그 시각에 한 번.
     /// 등록에 실패하면 저장소를 등록 전 상태로 되돌린다 (꺼 둔 알람을 켜다 실패하면 꺼진 상태로 남는다).
     private func register(_ item: AlarmItem) async throws {
         try await ensureAuthorized()
@@ -148,6 +154,8 @@ final class AlarmStore {
         let previous = savedItems[item.id]
         savedItems[item.id] = item
         persist()
+        registeringIDs.insert(item.id)
+        defer { registeringIDs.remove(item.id) }
         do {
             _ = try await AlarmManager.shared.schedule(id: item.id, configuration: Self.configuration(for: item))
             refreshItems()
@@ -159,13 +167,16 @@ final class AlarmStore {
     }
 
     /// 알람 하나에 해당하는 AlarmKit 설정.
-    /// 반복 요일이 없으면 7일 모두 반복해, 울린 뒤에도 알람이 사라지지 않는다.
+    /// "반복 안 함" 일반 알람은 다음에 오는 그 시각에 한 번만 울리고(울린 뒤 AlarmKit 에서 사라진다),
+    /// 그 외에는 반복 요일(없으면 7일 모두)로 매주 반복해 울린 뒤에도 남는다.
     /// TODO: 공휴일 제외(`excludesHolidays`)는 공휴일 데이터 출처가 정해지면 반영한다. (#4)
     private nonisolated static func configuration(for item: AlarmItem) -> AlarmManager.AlarmConfiguration<RingeeAlarmMetadata> {
-        let schedule = Alarm.Schedule.relative(.init(
-            time: .init(hour: item.hour, minute: item.minute),
-            repeats: .weekly(AlarmWeekday.effectiveDays(for: item.weekdays).map(\.localeWeekday))
-        ))
+        let schedule: Alarm.Schedule = item.isOneTime
+            ? .fixed(item.nextOccurrence(after: .now))
+            : .relative(.init(
+                time: .init(hour: item.hour, minute: item.minute),
+                repeats: .weekly(AlarmWeekday.effectiveDays(for: item.weekdays).map(\.localeWeekday))
+            ))
         let alert = makeAlert(title: item.label, snoozeEnabled: item.snoozeEnabled)
         let presentation = AlarmPresentation(
             alert: alert,
@@ -226,8 +237,25 @@ final class AlarmStore {
 
     /// AlarmKit 알람 목록이 바뀌어도 저장된 알람은 지우지 않는다.
     /// 울린 알람도 사용자가 삭제하기 전까지 목록에 남는다.
+    /// 켜져 있던 "반복 안 함" 알람이 AlarmKit 에서 사라졌으면 울린 것으로 보고 꺼진 상태로 바꾼다.
     private func sync(with alarms: [Alarm]) {
+        if manager.authorizationState == .authorized {
+            let fired = Self.firedOneTimeIDs(
+                in: savedItems.values,
+                liveIDs: Set(alarms.map(\.id)).union(registeringIDs)
+            )
+            for id in fired {
+                savedItems[id]?.isEnabled = false
+            }
+            if !fired.isEmpty { persist() }
+        }
         refreshItems()
+    }
+
+    /// 켜져 있지만 AlarmKit 에 없는 "반복 안 함" 알람(= 이미 울린 알람)의 ID.
+    /// `liveIDs` 에는 AlarmKit 에 남아 있거나 등록 중인 알람 ID 를 넘긴다.
+    nonisolated static func firedOneTimeIDs(in items: some Sequence<AlarmItem>, liveIDs: Set<UUID>) -> Set<UUID> {
+        Set(items.filter { $0.isEnabled && $0.isOneTime && !liveIDs.contains($0.id) }.map(\.id))
     }
 
     private func refreshItems() {
