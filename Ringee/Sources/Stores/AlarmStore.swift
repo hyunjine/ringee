@@ -174,6 +174,31 @@ final class AlarmStore {
         persist()
     }
 
+    /// `sound` 를 쓰는 알람을 모두 `replacement` 로 바꾼다 (내 사운드를 지울 때, #52).
+    /// ID 는 그대로 두고, 울리는 알람은 같은 ID 로 AlarmKit 에 다시 등록한다.
+    func replaceSound(_ sound: AlarmSound, with replacement: AlarmSound) async {
+        let affected = savedItems.values.filter { $0.sound == sound }
+        guard !affected.isEmpty else { return }
+        for var item in affected {
+            item.sound = replacement
+            savedItems[item.id] = item
+        }
+        refreshItems()
+        persist()
+        #if DEBUG
+        if Self.usesSampleData { return }
+        #endif
+        guard manager.authorizationState == .authorized else { return }
+        let liveIDs = Set(((try? manager.alarms) ?? []).map(\.id))
+        for item in affected where liveIDs.contains(item.id) {
+            guard let updated = savedItems[item.id] else { continue }
+            try? manager.cancel(id: updated.id)
+            registeringIDs.insert(updated.id)
+            _ = try? await AlarmManager.shared.schedule(id: updated.id, configuration: Self.configuration(for: updated))
+            registeringIDs.remove(updated.id)
+        }
+    }
+
     // MARK: - Private
 
     /// 요일이 없는 출근 하위 그룹의 알람인지

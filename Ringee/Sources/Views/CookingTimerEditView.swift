@@ -5,6 +5,7 @@ import SwiftUI
 /// 편집 모드에서는 저장된 값으로 열리고 하단에서 삭제할 수 있다.
 struct CookingTimerEditView: View {
     @Environment(CookingTimerStore.self) private var store
+    @Environment(CustomSoundStore.self) private var customSounds
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: CookingTimerDraft
@@ -73,7 +74,7 @@ struct CookingTimerEditView: View {
                     Text("사운드")
                         .foregroundStyle(.primary)
                     Spacer(minLength: 16)
-                    Text(draft.timer.sound.title)
+                    Text(customSounds.title(for: draft.timer.sound))
                         .foregroundStyle(.secondary)
                     Image(systemName: "chevron.forward")
                         .font(.system(size: 13, weight: .semibold))
@@ -281,9 +282,11 @@ private struct QuickAddChips: View {
 #Preview("새 타이머") {
     CookingTimerEditView(route: .add)
         .environment(CookingTimerStore.preview())
+        .environment(CustomSoundStore())
 }
 
 #Preview("편집") {
     CookingTimerEditView(route: .edit(CookingTimer.previewSamples[0]))
         .environment(CookingTimerStore.preview())
+        .environment(CustomSoundStore())
 }
