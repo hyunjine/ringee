@@ -49,4 +49,10 @@ nonisolated enum AlarmGroup: String, CaseIterable, Codable, Identifiable, Sendab
         guard !weekdays.isEmpty else { return title }
         return "\(title) · " + weekdays.sorted().map(\.shortName).joined(separator: " ")
     }
+
+    /// VoiceOver 로 읽는 하위 그룹 캡션 ("사무실, 월 화 목요일")
+    func accessibilityCaption(weekdays: Set<AlarmWeekday>) -> String {
+        guard !weekdays.isEmpty else { return title }
+        return "\(title), " + weekdays.sorted().map(\.shortName).joined(separator: " ") + "요일"
+    }
 }
