@@ -5,5 +5,6 @@ import WidgetKit
 struct RingeeWidgetBundle: WidgetBundle {
     var body: some Widget {
         AlarmLiveActivity()
+        CookingTimerLiveActivity()
     }
 }
