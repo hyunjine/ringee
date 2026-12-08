@@ -2,11 +2,17 @@ import AlarmKit
 import SwiftUI
 
 /// 등록된 알람 목록. 출근(사무실 · 재택) → 일반 그룹 순서로 보여 준다.
-/// 오른쪽 위 + 로 새 알람을 추가하고, 행을 누르면 편집한다.
+/// 오른쪽 위 + 메뉴에서 그룹을 골라 새 알람을 추가하고, 행을 누르면 편집한다.
 struct AlarmListView: View {
+    /// + 메뉴에서 고른 그룹으로 여는 추가 시트
+    private struct AddRoute: Identifiable {
+        let id = UUID()
+        let group: AlarmGroup
+    }
+
     @Environment(AlarmStore.self) private var store
     @Environment(\.openURL) private var openURL
-    @State private var isPresentingEditor = false
+    @State private var addRoute: AddRoute?
     @State private var editingItem: AlarmItem?
     @State private var errorMessage: String?
 
@@ -23,14 +29,11 @@ struct AlarmListView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    // TODO: 사무실 · 재택 · 일반을 고르는 메뉴로 바꾼다. (#20)
-                    Button("알람 추가", systemImage: "plus") {
-                        isPresentingEditor = true
-                    }
+                    addMenu
                 }
             }
-            .sheet(isPresented: $isPresentingEditor) {
-                AlarmEditView(group: .general)
+            .sheet(item: $addRoute) { route in
+                AlarmEditView(group: route.group)
             }
             .sheet(item: $editingItem) { item in
                 AlarmEditView(editing: item)
@@ -47,6 +50,24 @@ struct AlarmListView: View {
                 Text(errorMessage ?? "")
             }
         }
+    }
+
+    /// 사무실 · 재택 · 일반 중 하나를 골라 추가 시트를 연다. 출근 그룹 사용 여부와 상관없이 항상 세 항목을 보여 준다.
+    private var addMenu: some View {
+        Menu {
+            ForEach(AlarmGroup.allCases) { group in
+                Button {
+                    addRoute = AddRoute(group: group)
+                } label: {
+                    Label(group.title, systemImage: group.systemImage)
+                }
+                .accessibilityLabel("\(group.title) 알람 추가")
+            }
+        } label: {
+            Image(systemName: "plus")
+        }
+        .accessibilityLabel("알람 추가")
+        .buttonStyle(.glassProminent)
     }
 
     /// 출근 그룹은 알람이 없어도 하위 그룹(사무실 · 재택)을 항상 보여 주고, 일반 그룹은 알람이 있을 때만 보여 준다.
