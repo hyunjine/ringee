@@ -43,15 +43,10 @@ nonisolated enum AlarmGroup: String, CaseIterable, Codable, Identifiable, Sendab
             .sorted { ($0.minuteOfDay, $0.label) < ($1.minuteOfDay, $1.label) }
     }
 
-    /// 하위 그룹 캡션 ("사무실 · 월 화 목").
-    /// 그룹의 알람이 모두 같은 요일이면 그 요일을 붙이고, 알람이 없거나 요일이 서로 다르면 그룹 이름만 쓴다.
-    /// TODO: 요일을 하위 그룹이 소유하게 되면(#19) 그 요일을 쓴다.
-    func caption(for items: [AlarmItem]) -> String {
-        let groupItems = items.filter { $0.group == self }
-        guard let days = groupItems.first?.weekdays,
-              !days.isEmpty,
-              groupItems.allSatisfy({ $0.weekdays == days })
-        else { return title }
-        return "\(title) · " + days.sorted().map(\.shortName).joined(separator: " ")
+    /// 하위 그룹 캡션 ("사무실 · 월 화 목"). 요일은 하위 그룹이 소유한 요일(`CommuteSchedule`)을 쓰고,
+    /// 요일이 없으면 그룹 이름만 쓴다.
+    func caption(weekdays: Set<AlarmWeekday>) -> String {
+        guard !weekdays.isEmpty else { return title }
+        return "\(title) · " + weekdays.sorted().map(\.shortName).joined(separator: " ")
     }
 }

@@ -158,23 +158,14 @@ struct AlarmGroupTests {
         #expect(AlarmGroup.items(in: .general, from: items).isEmpty)
     }
 
-    @Test func captionListsSharedWeekdays() {
-        let items = [
-            AlarmItem(hour: 7, minute: 0, weekdays: [.thursday, .monday, .tuesday], label: "", sound: .bell, group: .office),
-            AlarmItem(hour: 8, minute: 0, weekdays: [.monday, .tuesday, .thursday], label: "", sound: .bell, group: .office),
-            AlarmItem(hour: 8, minute: 0, weekdays: [.wednesday, .friday], label: "", sound: .bell, group: .home),
-        ]
-        #expect(AlarmGroup.office.caption(for: items) == "사무실 · 월 화 목")
-        #expect(AlarmGroup.home.caption(for: items) == "재택 · 수 금")
+    @Test func captionListsSubgroupWeekdays() {
+        #expect(AlarmGroup.office.caption(weekdays: [.thursday, .monday, .tuesday]) == "사무실 · 월 화 목")
+        #expect(AlarmGroup.home.caption(weekdays: [.friday, .wednesday]) == "재택 · 수 금")
     }
 
-    @Test func captionWithoutSharedWeekdaysIsTitleOnly() {
-        let items = [
-            AlarmItem(hour: 7, minute: 0, weekdays: [.monday], label: "", sound: .bell, group: .office),
-            AlarmItem(hour: 8, minute: 0, weekdays: [.tuesday], label: "", sound: .bell, group: .office),
-        ]
-        #expect(AlarmGroup.office.caption(for: items) == "사무실")
-        #expect(AlarmGroup.home.caption(for: items) == "재택")
+    @Test func captionWithoutWeekdaysIsTitleOnly() {
+        #expect(AlarmGroup.office.caption(weekdays: []) == "사무실")
+        #expect(AlarmGroup.home.caption(weekdays: []) == "재택")
     }
 
     @Test func listSubtitleDependsOnGroup() {
@@ -300,5 +291,170 @@ struct OneTimeAlarmTests {
             liveIDs: [scheduled.id]
         )
         #expect(ids == [fired.id])
+    }
+}
+
+struct CommuteScheduleTests {
+    @Test func settingOfficeMakesHomeTheComplement() {
+        let schedule = CommuteSchedule.unset.setting([.monday, .tuesday, .wednesday], for: .office)
+        #expect(schedule.weekdays(for: .office) == [.monday, .tuesday, .wednesday])
+        #expect(schedule.weekdays(for: .home) == [.thursday, .friday])
+        #expect(schedule.weekdays(for: .general).isEmpty)
+    }
+
+    @Test func settingHomeMakesOfficeTheComplement() {
+        let schedule = CommuteSchedule(office: [.monday]).setting([.monday, .friday], for: .home)
+        #expect(schedule.weekdays(for: .home) == [.monday, .friday])
+        #expect(schedule.weekdays(for: .office) == [.tuesday, .wednesday, .thursday])
+    }
+
+    @Test func weekendIsNeverCommute() {
+        let schedule = CommuteSchedule.unset.setting([.saturday, .sunday, .monday], for: .office)
+        #expect(schedule.weekdays(for: .office) == [.monday])
+        #expect(schedule.weekdays(for: .home) == [.tuesday, .wednesday, .thursday, .friday])
+        let weekendOnly = CommuteSchedule.unset.setting(AlarmWeekday.weekend, for: .home)
+        #expect(weekendOnly.weekdays(for: .home).isEmpty)
+        #expect(weekendOnly.weekdays(for: .office) == AlarmWeekday.weekdays)
+    }
+
+    @Test func takingAllFiveSilencesTheOther() {
+        let schedule = CommuteSchedule(office: AlarmWeekday.everyDay)
+        #expect(schedule.weekdays(for: .office) == AlarmWeekday.weekdays)
+        #expect(schedule.weekdays(for: .home).isEmpty)
+        #expect(schedule.silencedGroups == [.home])
+        #expect(schedule.silencedNotice(editing: .office) == "재택 알람은 울리지 않아요")
+        #expect(schedule.silencedNotice(editing: .home) == "재택 알람은 울리지 않아요")
+    }
+
+    @Test func noticeWhenOfficeIsEmpty() {
+        let schedule = CommuteSchedule(office: [])
+        #expect(schedule.silencedGroups == [.office])
+        #expect(schedule.silencedNotice(editing: .home) == "사무실 알람은 울리지 않아요")
+        #expect(schedule.silencedNotice(editing: .office) == "사무실 알람은 울리지 않아요")
+    }
+
+    @Test func noNoticeWhenBothHaveDays() {
+        let schedule = CommuteSchedule(office: [.monday, .tuesday])
+        #expect(schedule.silencedGroups.isEmpty)
+        #expect(schedule.silencedNotice(editing: .office) == nil)
+        #expect(schedule.silencedNotice(editing: .general) == nil)
+    }
+
+    @Test func unsetSilencesBoth() {
+        #expect(CommuteSchedule.unset.silencedGroups == [.office, .home])
+    }
+
+    @Test func settingGeneralIsIgnored() {
+        let schedule = CommuteSchedule(office: [.monday])
+        #expect(schedule.setting([.friday], for: .general) == schedule)
+    }
+
+    @Test func roundTrips() throws {
+        let schedule = CommuteSchedule(office: [.monday, .thursday])
+        let decoded = try JSONDecoder().decode(CommuteSchedule.self, from: JSONEncoder().encode(schedule))
+        #expect(decoded == schedule)
+    }
+
+    @Test func migratesFromOfficeAlarms() {
+        let items = [
+            AlarmItem(hour: 7, minute: 0, weekdays: [.monday, .tuesday, .saturday], label: "", sound: .bell, group: .office),
+            AlarmItem(hour: 8, minute: 0, weekdays: [.wednesday], label: "", sound: .bell, group: .office),
+            AlarmItem(hour: 9, minute: 0, weekdays: [.monday], label: "", sound: .bell, group: .home),
+        ]
+        let schedule = CommuteSchedule.migrated(from: items)
+        #expect(schedule?.weekdays(for: .office) == [.monday, .tuesday, .wednesday])
+        #expect(schedule?.weekdays(for: .home) == [.thursday, .friday])
+    }
+
+    @Test func migratesFromHomeAlarmsOnly() {
+        let items = [
+            AlarmItem(hour: 9, minute: 0, weekdays: [.friday, .sunday], label: "", sound: .bell, group: .home),
+            AlarmItem(hour: 9, minute: 0, weekdays: [.monday], label: "", sound: .bell),
+        ]
+        let schedule = CommuteSchedule.migrated(from: items)
+        #expect(schedule?.weekdays(for: .home) == [.friday])
+        #expect(schedule?.weekdays(for: .office) == [.monday, .tuesday, .wednesday, .thursday])
+    }
+
+    @Test func noMigrationWithoutCommuteAlarms() {
+        let items = [AlarmItem(hour: 9, minute: 0, label: "", sound: .bell)]
+        #expect(CommuteSchedule.migrated(from: items) == nil)
+        #expect(CommuteSchedule.migrated(from: []) == nil)
+    }
+}
+
+/// AlarmKit 권한 없이 돌 수 있도록 꺼진 알람 · 울리지 않는 하위 그룹의 알람으로 저장소 동작을 확인한다.
+@MainActor
+struct AlarmStoreCommuteTests {
+    private func makeDefaults(items: [AlarmItem]) throws -> UserDefaults {
+        let suite = "RingeeTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set(try JSONEncoder().encode(items), forKey: "ringee.alarmItems")
+        return defaults
+    }
+
+    @Test func migratesScheduleFromExistingAlarms() throws {
+        let defaults = try makeDefaults(items: [
+            AlarmItem(hour: 7, minute: 0, weekdays: [.monday, .tuesday, .sunday], label: "", sound: .bell, isEnabled: false, group: .office),
+        ])
+        let store = AlarmStore(defaults: defaults)
+        #expect(store.commuteWeekdays(for: .office) == [.monday, .tuesday])
+        #expect(store.commuteWeekdays(for: .home) == [.wednesday, .thursday, .friday])
+        #expect(defaults.data(forKey: "ringee.commuteSchedule") != nil)
+
+        // 다시 읽어도 저장된 요일을 쓴다.
+        let reloaded = AlarmStore(defaults: defaults)
+        #expect(reloaded.commuteSchedule == store.commuteSchedule)
+    }
+
+    @Test func noScheduleWithoutCommuteAlarms() throws {
+        let defaults = try makeDefaults(items: [
+            AlarmItem(hour: 7, minute: 0, label: "", sound: .bell, isEnabled: false),
+        ])
+        let store = AlarmStore(defaults: defaults)
+        #expect(store.commuteSchedule == nil)
+        #expect(store.commuteWeekdays(for: .office).isEmpty)
+        #expect(store.commuteWeekdays(for: .home).isEmpty)
+    }
+
+    @Test func settingWeekdaysUpdatesEveryCommuteAlarm() async throws {
+        let defaults = try makeDefaults(items: [
+            AlarmItem(hour: 7, minute: 0, weekdays: [.monday], label: "o1", sound: .bell, isEnabled: false, group: .office),
+            AlarmItem(hour: 8, minute: 0, weekdays: [.monday], label: "o2", sound: .bell, isEnabled: false, group: .office),
+            AlarmItem(hour: 9, minute: 0, weekdays: [.friday], label: "h1", sound: .bell, isEnabled: false, group: .home),
+            AlarmItem(hour: 6, minute: 0, weekdays: [.sunday], label: "g1", sound: .bell, isEnabled: false),
+        ])
+        let store = AlarmStore(defaults: defaults)
+        try await store.setCommuteWeekdays([.monday, .saturday], for: .home)
+
+        #expect(store.commuteWeekdays(for: .home) == [.monday])
+        #expect(store.commuteWeekdays(for: .office) == [.tuesday, .wednesday, .thursday, .friday])
+        for item in store.items {
+            switch item.group {
+            case .office: #expect(item.weekdays == [.tuesday, .wednesday, .thursday, .friday])
+            case .home: #expect(item.weekdays == [.monday])
+            case .general: #expect(item.weekdays == [.sunday])
+            }
+        }
+        #expect(store.items.count == 4)
+        #expect(AlarmGroup.office.caption(weekdays: store.commuteWeekdays(for: .office)) == "사무실 · 화 수 목 금")
+    }
+
+    @Test func silencedGroupKeepsAlarmsButDoesNotRing() async throws {
+        let home = AlarmItem(hour: 9, minute: 0, weekdays: [.friday], label: "h1", sound: .bell, isEnabled: true, group: .home)
+        let defaults = try makeDefaults(items: [
+            AlarmItem(hour: 7, minute: 0, weekdays: [.monday], label: "o1", sound: .bell, isEnabled: false, group: .office),
+        ])
+        let store = AlarmStore(defaults: defaults)
+        try await store.setCommuteWeekdays(AlarmWeekday.weekdays, for: .office)
+        #expect(store.commuteWeekdays(for: .home).isEmpty)
+
+        // 울리지 않는 하위 그룹에 추가한 알람은 AlarmKit 에 등록하지 않고 목록에만 남는다.
+        try await store.add(home)
+        let stored = try #require(store.items.first { $0.id == home.id })
+        #expect(stored.isEnabled)
+        #expect(!store.rings(stored))
+        #expect(store.items.first { $0.group == .office }?.weekdays == AlarmWeekday.weekdays)
     }
 }
