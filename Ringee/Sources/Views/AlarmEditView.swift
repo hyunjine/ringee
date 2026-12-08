@@ -1,95 +1,112 @@
 import SwiftUI
 
-/// 알람의 시간 · 반복 요일 · 레이블 · 사운드 · 다시 알림을 정하고 저장한다.
-/// `editing` 이 있으면 그 알람을 편집하고, 없으면 새 알람을 추가한다.
-/// 날짜는 고르지 않는다. 반복 요일이 없으면 매일 울린다.
+/// 알람 추가 · 편집 시트. 위쪽 세그먼트로 그룹(사무실 · 재택 · 일반)을 고르면 요일 영역만 그 그룹 규칙으로 바뀐다.
+/// - 사무실 · 재택: 월–금 요일 칩. 하위 그룹이 공유하는 요일이라, 저장하면 같은 그룹 알람 전체에 반영된다.
+/// - 일반: "반복" 요약 + 일–토 요일 칩. 모두 해제하면 "반복 안 함" (다음에 오는 그 시각에 한 번).
+/// `editing` 이 있으면 그 알람을 편집하고(그룹을 바꾸면 그 그룹으로 옮긴다), 없으면 `group` 으로 새 알람을 추가한다.
 struct AlarmEditView: View {
     @Environment(AlarmStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
     private let editing: AlarmItem?
 
-    @State private var time: Date
-    @State private var weekdays: Set<AlarmWeekday>
-    @State private var excludesHolidays: Bool
-    @State private var label: String
-    @State private var sound: AlarmSound
-    @State private var snoozeEnabled: Bool
-    @State private var snoozeMinutes: Int
+    @State private var draft: AlarmDraft
     @State private var isSaving = false
+    @State private var isConfirmingDelete = false
     @State private var errorMessage: String?
+    /// 알람은 저장됐지만 출근 요일 반영에 실패한 경우. 오류를 보여 준 뒤 시트를 닫는다.
+    @State private var dismissesAfterError = false
 
-    init(editing: AlarmItem? = nil) {
+    /// `commuteSchedule` 은 시트를 여는 시점의 저장소 출근 요일(`AlarmStore.commuteSchedule`)이다.
+    init(editing: AlarmItem? = nil, group: AlarmGroup = .general, commuteSchedule: CommuteSchedule?) {
         self.editing = editing
-        _time = State(initialValue: editing?.timeOfDay ?? .now)
-        _weekdays = State(initialValue: editing?.weekdays ?? AlarmWeekday.everyDay)
-        _excludesHolidays = State(initialValue: editing?.excludesHolidays ?? false)
-        _label = State(initialValue: editing?.label ?? "")
-        _sound = State(initialValue: editing?.sound ?? .systemDefault)
-        _snoozeEnabled = State(initialValue: editing?.snoozeEnabled ?? true)
-        _snoozeMinutes = State(initialValue: editing?.snoozeMinutes ?? AlarmItem.defaultSnoozeMinutes)
+        _draft = State(initialValue: AlarmDraft(editing: editing, group: group, commuteSchedule: commuteSchedule))
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    DatePicker("시간", selection: $time, displayedComponents: .hourAndMinute)
+                    Picker("그룹", selection: $draft.group) {
+                        ForEach(AlarmGroup.allCases) { group in
+                            Text(group.title).tag(group)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityLabel("그룹")
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+
+                Section {
+                    DatePicker("시간", selection: time, displayedComponents: .hourAndMinute)
                         .datePickerStyle(.wheel)
                         .labelsHidden()
                         .frame(maxWidth: .infinity)
                 }
                 .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
 
-                Section {
-                    LabeledContent("반복", value: AlarmWeekday.summary(for: weekdays))
-                    WeekdayChips(selection: $weekdays)
-                    Toggle("공휴일 제외", isOn: $excludesHolidays)
-                }
+                weekdaySection
 
                 Section {
                     LabeledContent("레이블") {
-                        TextField("알람", text: $label)
+                        TextField("알람", text: $draft.label)
                             .multilineTextAlignment(.trailing)
                     }
                     NavigationLink {
-                        SoundPickerView(selection: $sound)
+                        SoundPickerView(selection: $draft.sound)
                     } label: {
-                        LabeledContent("사운드", value: sound.title)
+                        LabeledContent("사운드", value: draft.sound.title)
                     }
-                    Toggle("다시 알림", isOn: $snoozeEnabled)
-                    Picker("다시 알림 연기 시간", selection: $snoozeMinutes) {
-                        ForEach(1...30, id: \.self) { minutes in
+                    Toggle("다시 알림", isOn: $draft.snoozeEnabled)
+                    Picker("다시 알림 연기 시간", selection: $draft.snoozeMinutes) {
+                        ForEach(draft.snoozeOptions, id: \.self) { minutes in
                             Text("\(minutes)분").tag(minutes)
                         }
                     }
                     .pickerStyle(.menu)
-                    .disabled(!snoozeEnabled)
+                    .disabled(!draft.snoozeEnabled)
                 }
 
-                if let editing {
+                if editing != nil {
                     Section {
-                        Button("알람 삭제", role: .destructive) {
-                            store.delete(editing)
-                            dismiss()
+                        Button(role: .destructive) {
+                            isConfirmingDelete = true
+                        } label: {
+                            Text("알람 삭제")
+                                .frame(maxWidth: .infinity)
                         }
-                        .frame(maxWidth: .infinity)
+                        .buttonStyle(.glassProminent)
+                        .tint(.red)
+                        .controlSize(.large)
                         .disabled(isSaving)
                     }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
                 }
             }
-            .navigationTitle(editing == nil ? "알람 추가" : "알람 편집")
+            .listSectionSpacing(.compact)
+            .navigationTitle(draft.group.title)
             .navigationBarTitleDisplayMode(.inline)
+            .animation(.default, value: draft.group)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .cancel) { dismiss() }
+                        .accessibilityLabel("취소")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(role: .confirm) {
                         Task { await save() }
                     }
+                    .accessibilityLabel("저장")
                     .disabled(isSaving)
                 }
+            }
+            .confirmationDialog("이 알람을 삭제할까요?", isPresented: $isConfirmingDelete, titleVisibility: .visible) {
+                Button("알람 삭제", role: .destructive) { delete() }
+                Button("취소", role: .cancel) {}
             }
             .alert(
                 "알람을 저장하지 못했습니다",
@@ -98,7 +115,9 @@ struct AlarmEditView: View {
                     set: { if !$0 { errorMessage = nil } }
                 )
             ) {
-                Button("확인", role: .cancel) {}
+                Button("확인", role: .cancel) {
+                    if dismissesAfterError { dismiss() }
+                }
             } message: {
                 Text(errorMessage ?? "")
             }
@@ -106,46 +125,84 @@ struct AlarmEditView: View {
         }
     }
 
-    private var draft: AlarmItem {
-        let components = Calendar.current.dateComponents([.hour, .minute], from: time)
-        return AlarmItem(
-            hour: components.hour ?? 0,
-            minute: components.minute ?? 0,
-            weekdays: weekdays,
-            excludesHolidays: excludesHolidays,
-            snoozeEnabled: snoozeEnabled,
-            snoozeMinutes: snoozeMinutes,
-            label: label.trimmingCharacters(in: .whitespacesAndNewlines),
-            sound: sound
+    /// 그룹별 요일 카드. 사무실 · 재택은 월–금 칩 + 울리지 않는 그룹 안내, 일반은 "반복" 행 + 일–토 칩.
+    @ViewBuilder
+    private var weekdaySection: some View {
+        Section {
+            if !draft.group.isCommute {
+                LabeledContent("반복", value: draft.repeatSummary)
+            }
+            WeekdayChips(days: draft.chipDays, selection: draft.selectedWeekdays) { day in
+                draft.toggle(day)
+            }
+        } footer: {
+            if let notice = draft.silencedNotice {
+                Text(notice)
+            }
+        }
+    }
+
+    private var time: Binding<Date> {
+        Binding(
+            get: {
+                Calendar.current.date(bySettingHour: draft.hour, minute: draft.minute, second: 0, of: .now) ?? .now
+            },
+            set: { date in
+                let components = Calendar.current.dateComponents([.hour, .minute], from: date)
+                draft.hour = components.hour ?? 0
+                draft.minute = components.minute ?? 0
+            }
         )
     }
 
+    /// 알람을 먼저 저장한 뒤 출근 요일을 반영한다.
+    /// 출근 요일을 바꾸면 저장소가 출근 알람을 새 ID 로 다시 등록하므로, 알람 저장은 그 전에 저장소의 최신 값으로 한다.
     private func save() async {
         isSaving = true
         defer { isSaving = false }
         do {
             if let editing {
-                try await store.update(editing, with: draft)
+                let current = store.items.first { $0.id == editing.id } ?? editing
+                try await store.update(current, with: draft.item)
             } else {
-                try await store.add(draft)
+                try await store.add(draft.item)
             }
-            dismiss()
         } catch {
             errorMessage = error.localizedDescription
+            return
         }
+        if let change = draft.commuteWeekdaysChange {
+            do {
+                try await store.setCommuteWeekdays(change.days, for: change.group)
+            } catch {
+                dismissesAfterError = true
+                errorMessage = error.localizedDescription
+                return
+            }
+        }
+        dismiss()
+    }
+
+    private func delete() {
+        guard let editing else { return }
+        let current = store.items.first { $0.id == editing.id } ?? editing
+        store.delete(current)
+        dismiss()
     }
 }
 
-/// 일 ~ 토 원형 요일 칩. 여러 요일을 선택할 수 있고, 마지막 남은 요일은 해제되지 않는다.
+/// 원형 요일 칩. 여러 요일을 선택할 수 있고, 누르면 `onToggle` 로 알린다.
 private struct WeekdayChips: View {
-    @Binding var selection: Set<AlarmWeekday>
+    let days: [AlarmWeekday]
+    let selection: Set<AlarmWeekday>
+    let onToggle: (AlarmWeekday) -> Void
 
     var body: some View {
-        HStack {
-            ForEach(AlarmWeekday.allCases) { day in
+        HStack(spacing: 0) {
+            ForEach(days) { day in
                 let isSelected = selection.contains(day)
                 Button {
-                    selection = AlarmWeekday.toggling(day, in: selection)
+                    onToggle(day)
                 } label: {
                     Text(day.shortName)
                         .font(.headline)
@@ -154,9 +211,10 @@ private struct WeekdayChips: View {
                         .background(Circle().fill(isSelected ? Color.accentColor : Color(.tertiarySystemFill)))
                 }
                 .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
                 .accessibilityLabel("\(day.shortName)요일")
+                .accessibilityValue(isSelected ? "선택됨" : "선택 안 됨")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
-                if day != .saturday { Spacer(minLength: 0) }
             }
         }
         .padding(.vertical, 4)
@@ -164,6 +222,6 @@ private struct WeekdayChips: View {
 }
 
 #Preview {
-    AlarmEditView()
+    AlarmEditView(group: .office, commuteSchedule: CommuteSchedule(office: [.monday, .tuesday, .wednesday]))
         .environment(AlarmStore())
 }
