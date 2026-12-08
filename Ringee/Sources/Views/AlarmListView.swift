@@ -160,7 +160,7 @@ struct AlarmListView: View {
         RingeeContentUnavailableView(
             "알람 권한 꺼짐",
             systemImage: "alarm.waves.left.and.right",
-            description: "설정에서 Ringee 의 알람 권한을 허용해야 알람이 울립니다."
+            description: "설정에서 링링의 알람 권한을 허용해야 알람이 울립니다."
         ) {
             Button("설정 열기") {
                 if let url = URL(string: UIApplication.openSettingsURLString) {

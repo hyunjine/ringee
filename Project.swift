@@ -37,7 +37,7 @@ let app = Target.target(
     bundleId: bundleIdPrefix,
     deploymentTargets: deploymentTargets,
     infoPlist: .extendingDefault(with: versionInfoPlist.merging([
-        "CFBundleDisplayName": "Ringee",
+        "CFBundleDisplayName": "링링",
         "UILaunchScreen": [:],
         "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
         // AlarmKit 권한 요청 시 시스템 팝업에 노출되는 문구
@@ -60,7 +60,7 @@ let widget = Target.target(
     bundleId: "\(bundleIdPrefix).widget",
     deploymentTargets: deploymentTargets,
     infoPlist: .extendingDefault(with: versionInfoPlist.merging([
-        "CFBundleDisplayName": "Ringee Widget",
+        "CFBundleDisplayName": "링링 위젯",
         "NSExtension": [
             "NSExtensionPointIdentifier": "com.apple.widgetkit-extension",
         ],
