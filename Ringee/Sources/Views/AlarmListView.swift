@@ -95,7 +95,8 @@ struct AlarmListView: View {
                         }
                         Text(group.caption(weekdays: store.commuteWeekdays(for: group)))
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            // List 헤더에서 `.secondary` 는 더 옅게 그려져 디자인 Labels/Secondary (#3C3C43 60%) 를 직접 쓴다.
+                            .foregroundStyle(Color(uiColor: .secondaryLabel))
                             .padding(.horizontal, 2)
                             .padding(.top, group == AlarmGroup.commuteGroups.first ? 8 : 5)
                             .padding(.bottom, 8)
@@ -175,7 +176,8 @@ struct AlarmListView: View {
 }
 
 /// 알람 한 줄 (디자인 `Ringee/Alarm Row`). 텍스트 영역을 누르면 편집하고, 오른쪽 토글로 켜고 끈다.
-/// 시각 48pt Light · 부제 15pt (간격 10pt), 좌우 20pt · 위아래 12pt 여백. 꺼진 알람은 텍스트를 secondary 로 흐리게 보여 준다.
+/// 시각 48pt Light · 부제 15pt (간격 10pt), 좌우 20pt · 위아래 12pt 여백. 꺼진 알람은 텍스트를 Labels/Secondary (#3C3C43 60%) 로 흐리게 보여 준다.
+/// 버튼 안에서 `.secondary` 는 중립 회색(#7F7F7F)으로 그려져 디자인과 달라서 시스템 라벨 색을 직접 쓴다.
 private struct AlarmRow: View {
     let item: AlarmItem
     @Binding var isEnabled: Bool
@@ -193,7 +195,7 @@ private struct AlarmRow: View {
                         .frame(minHeight: 20) // Subheadline 줄 높이 20pt
                 }
                 .lineLimit(1)
-                .foregroundStyle(isEnabled ? .primary : .secondary)
+                .foregroundStyle(Color(uiColor: isEnabled ? .label : .secondaryLabel))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)
             }
