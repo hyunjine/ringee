@@ -8,6 +8,8 @@ struct AlarmEditView: View {
     @Environment(\.dismiss) private var dismiss
 
     private let editing: AlarmItem?
+    /// 저장할 그룹. 편집 중에는 그 알람의 그룹을 유지한다.
+    private let group: AlarmGroup
 
     @State private var time: Date
     @State private var weekdays: Set<AlarmWeekday>
@@ -19,8 +21,9 @@ struct AlarmEditView: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
 
-    init(editing: AlarmItem? = nil) {
+    init(editing: AlarmItem? = nil, group: AlarmGroup = .general) {
         self.editing = editing
+        self.group = editing?.group ?? group
         _time = State(initialValue: editing?.timeOfDay ?? .now)
         _weekdays = State(initialValue: editing?.weekdays ?? AlarmWeekday.everyDay)
         _excludesHolidays = State(initialValue: editing?.excludesHolidays ?? false)
@@ -116,7 +119,8 @@ struct AlarmEditView: View {
             snoozeEnabled: snoozeEnabled,
             snoozeMinutes: snoozeMinutes,
             label: label.trimmingCharacters(in: .whitespacesAndNewlines),
-            sound: sound
+            sound: sound,
+            group: group
         )
     }
 
