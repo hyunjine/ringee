@@ -3,11 +3,13 @@ import SwiftUI
 @main
 struct RingeeApp: App {
     @State private var store = AlarmStore()
+    @State private var cookingStore = CookingTimerStore()
 
     var body: some Scene {
         WindowGroup {
             RootTabView()
                 .environment(store)
+                .environment(cookingStore)
                 .task { store.startObserving() }
         }
     }
@@ -21,22 +23,8 @@ private struct RootTabView: View {
                 AlarmListView()
             }
             Tab("요리", systemImage: "frying.pan.fill") {
-                CookingPlaceholderView()
+                CookingListView()
             }
-        }
-    }
-}
-
-/// 요리 탭 자리 표시. 요리 타이머 화면(#23)이 들어오면 교체한다.
-private struct CookingPlaceholderView: View {
-    var body: some View {
-        NavigationStack {
-            ContentUnavailableView(
-                "준비 중",
-                systemImage: "frying.pan",
-                description: Text("요리 타이머가 곧 추가됩니다.")
-            )
-            .navigationTitle("요리")
         }
     }
 }
