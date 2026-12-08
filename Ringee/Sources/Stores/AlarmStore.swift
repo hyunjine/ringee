@@ -76,7 +76,8 @@ final class AlarmStore {
                 snoozeMinutes: updated.snoozeMinutes,
                 label: updated.label,
                 sound: updated.sound,
-                isEnabled: false
+                isEnabled: false,
+                group: updated.group
             )
             if disabled.label.isEmpty { disabled.label = "알람" }
             savedItems[item.id] = disabled
@@ -94,7 +95,8 @@ final class AlarmStore {
                 snoozeEnabled: updated.snoozeEnabled,
                 snoozeMinutes: updated.snoozeMinutes,
                 label: updated.label,
-                sound: updated.sound
+                sound: updated.sound,
+                group: updated.group
             )
         }
         try await register(replacement)

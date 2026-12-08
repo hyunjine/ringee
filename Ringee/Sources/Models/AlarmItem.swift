@@ -17,6 +17,8 @@ nonisolated struct AlarmItem: Codable, Identifiable, Hashable, Sendable {
     var sound: AlarmSound
     /// 꺼 두면 AlarmKit 에는 등록하지 않고 목록에만 남긴다.
     var isEnabled: Bool
+    /// 사무실 · 재택(출근) · 일반 그룹. 그룹이 없던 예전 데이터는 일반으로 읽는다.
+    var group: AlarmGroup
 
     static let defaultSnoozeMinutes = 9
 
@@ -30,7 +32,8 @@ nonisolated struct AlarmItem: Codable, Identifiable, Hashable, Sendable {
         snoozeMinutes: Int = AlarmItem.defaultSnoozeMinutes,
         label: String,
         sound: AlarmSound,
-        isEnabled: Bool = true
+        isEnabled: Bool = true,
+        group: AlarmGroup = .general
     ) {
         self.id = id
         self.hour = hour
@@ -42,10 +45,16 @@ nonisolated struct AlarmItem: Codable, Identifiable, Hashable, Sendable {
         self.label = label
         self.sound = sound
         self.isEnabled = isEnabled
+        self.group = group
     }
 
     /// 반복 요일 요약 ("매일", "주중", "월 수 금" 등)
     var repeatSummary: String { AlarmWeekday.summary(for: weekdays) }
+
+    /// 목록 행의 부제. 출근 그룹은 레이블만, 일반 그룹은 "레이블, 반복 요약" 이다.
+    var listSubtitle: String {
+        group.isCommute ? label : "\(label), \(repeatSummary)"
+    }
 
     /// 정렬 · 비교용 하루 중 분 단위 시각
     var minuteOfDay: Int { hour * 60 + minute }
@@ -58,7 +67,7 @@ nonisolated struct AlarmItem: Codable, Identifiable, Hashable, Sendable {
     // MARK: - Codable
 
     private enum CodingKeys: String, CodingKey {
-        case id, hour, minute, weekdays, excludesHolidays, snoozeEnabled, snoozeMinutes, label, sound, isEnabled
+        case id, hour, minute, weekdays, excludesHolidays, snoozeEnabled, snoozeMinutes, label, sound, isEnabled, group
     }
 
     /// 1.0.0 MVP 가 저장한 날짜 기반 알람의 키
@@ -80,6 +89,8 @@ nonisolated struct AlarmItem: Codable, Identifiable, Hashable, Sendable {
         snoozeMinutes = try container.decodeIfPresent(Int.self, forKey: .snoozeMinutes) ?? Self.defaultSnoozeMinutes
         // isEnabled 가 없던 예전 데이터는 켜진 알람으로 읽는다.
         isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        // 그룹이 없던 예전 데이터는 일반 그룹으로 옮긴다.
+        group = try container.decodeIfPresent(AlarmGroup.self, forKey: .group) ?? .general
 
         if let hour = try container.decodeIfPresent(Int.self, forKey: .hour),
            let minute = try container.decodeIfPresent(Int.self, forKey: .minute) {
@@ -107,5 +118,6 @@ nonisolated struct AlarmItem: Codable, Identifiable, Hashable, Sendable {
         try container.encode(label, forKey: .label)
         try container.encode(sound, forKey: .sound)
         try container.encode(isEnabled, forKey: .isEnabled)
+        try container.encode(group, forKey: .group)
     }
 }

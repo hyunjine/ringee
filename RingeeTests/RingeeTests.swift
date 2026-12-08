@@ -108,5 +108,81 @@ struct AlarmItemCodingTests {
         #expect(item.snoozeEnabled)
         #expect(item.snoozeMinutes == AlarmItem.defaultSnoozeMinutes)
         #expect(item.sound == .chime)
+        #expect(item.group == .general)
+    }
+}
+
+struct AlarmGroupTests {
+    @Test func titles() {
+        #expect(AlarmGroup.allCases.map(\.title) == ["사무실", "재택", "일반"])
+        #expect(AlarmGroup.commuteGroups == [.office, .home])
+        #expect(AlarmGroup.office.isCommute)
+        #expect(AlarmGroup.home.isCommute)
+        #expect(!AlarmGroup.general.isCommute)
+    }
+
+    @Test func newItemDefaultsToGeneral() {
+        let item = AlarmItem(hour: 7, minute: 0, label: "기상", sound: .bell)
+        #expect(item.group == .general)
+    }
+
+    /// 그룹이 없던 예전 데이터는 일반 그룹으로 읽는다.
+    @Test func itemWithoutGroupDecodesAsGeneral() throws {
+        let json = """
+        {"id":"\(UUID().uuidString)","hour":7,"minute":30,"weekdays":[2,3],"label":"기상","sound":"bell","isEnabled":true}
+        """
+        let item = try JSONDecoder().decode(AlarmItem.self, from: Data(json.utf8))
+        #expect(item.group == .general)
+        #expect(item.hour == 7)
+        #expect(item.weekdays == [.monday, .tuesday])
+    }
+
+    @Test func groupRoundTrips() throws {
+        for group in AlarmGroup.allCases {
+            let item = AlarmItem(hour: 8, minute: 0, label: "출근", sound: .beep, group: group)
+            let decoded = try JSONDecoder().decode(AlarmItem.self, from: JSONEncoder().encode(item))
+            #expect(decoded.group == group)
+            #expect(decoded == item)
+        }
+    }
+
+    @Test func itemsInGroupAreSortedByTime() {
+        let items = [
+            AlarmItem(hour: 9, minute: 0, label: "b", sound: .bell, group: .office),
+            AlarmItem(hour: 7, minute: 30, label: "a", sound: .bell, group: .office),
+            AlarmItem(hour: 6, minute: 0, label: "c", sound: .bell, group: .home),
+            AlarmItem(hour: 8, minute: 0, label: "d", sound: .bell, isEnabled: false, group: .office),
+        ]
+        #expect(AlarmGroup.items(in: .office, from: items).map(\.label) == ["a", "d", "b"])
+        #expect(AlarmGroup.items(in: .home, from: items).map(\.label) == ["c"])
+        #expect(AlarmGroup.items(in: .general, from: items).isEmpty)
+    }
+
+    @Test func captionListsSharedWeekdays() {
+        let items = [
+            AlarmItem(hour: 7, minute: 0, weekdays: [.thursday, .monday, .tuesday], label: "", sound: .bell, group: .office),
+            AlarmItem(hour: 8, minute: 0, weekdays: [.monday, .tuesday, .thursday], label: "", sound: .bell, group: .office),
+            AlarmItem(hour: 8, minute: 0, weekdays: [.wednesday, .friday], label: "", sound: .bell, group: .home),
+        ]
+        #expect(AlarmGroup.office.caption(for: items) == "사무실 · 월 화 목")
+        #expect(AlarmGroup.home.caption(for: items) == "재택 · 수 금")
+    }
+
+    @Test func captionWithoutSharedWeekdaysIsTitleOnly() {
+        let items = [
+            AlarmItem(hour: 7, minute: 0, weekdays: [.monday], label: "", sound: .bell, group: .office),
+            AlarmItem(hour: 8, minute: 0, weekdays: [.tuesday], label: "", sound: .bell, group: .office),
+        ]
+        #expect(AlarmGroup.office.caption(for: items) == "사무실")
+        #expect(AlarmGroup.home.caption(for: items) == "재택")
+    }
+
+    @Test func listSubtitleDependsOnGroup() {
+        let office = AlarmItem(
+            hour: 7, minute: 0, weekdays: AlarmWeekday.weekdays, label: "기상", sound: .bell, group: .office
+        )
+        let general = AlarmItem(hour: 7, minute: 0, weekdays: AlarmWeekday.weekdays, label: "기상", sound: .bell)
+        #expect(office.listSubtitle == "기상")
+        #expect(general.listSubtitle == "기상, 주중")
     }
 }
