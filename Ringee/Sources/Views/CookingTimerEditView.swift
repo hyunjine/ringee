@@ -9,7 +9,6 @@ struct CookingTimerEditView: View {
 
     @State private var draft: CookingTimerDraft
     @State private var isConfirmingDelete = false
-    @State private var isConfirmingDiscard = false
 
     init(route: CookingListView.EditorRoute) {
         switch route {
@@ -40,15 +39,8 @@ struct CookingTimerEditView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("취소", systemImage: "xmark", action: cancel)
-                        .confirmationDialog(
-                            "변경 사항을 폐기할까요?",
-                            isPresented: $isConfirmingDiscard,
-                            titleVisibility: .visible
-                        ) {
-                            Button("변경 사항 폐기", role: .destructive) { dismiss() }
-                            Button("계속 편집", role: .cancel) {}
-                        }
+                    // 저장하지 않고 바로 닫는다. 아래로 끌어 닫기도 항상 허용한다.
+                    Button("취소", systemImage: "xmark") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("저장", systemImage: "checkmark", action: save)
@@ -56,8 +48,6 @@ struct CookingTimerEditView: View {
                         .disabled(!draft.canSave)
                 }
             }
-            // 변경 사항이 있으면 아래로 끌어 닫지 못하게 하고, X 로 닫을 때 폐기 여부를 묻는다.
-            .interactiveDismissDisabled(draft.hasChanges)
         }
     }
 
@@ -118,14 +108,6 @@ struct CookingTimerEditView: View {
         ) {
             Button("삭제", role: .destructive, action: delete)
             Button("취소", role: .cancel) {}
-        }
-    }
-
-    private func cancel() {
-        if draft.hasChanges {
-            isConfirmingDiscard = true
-        } else {
-            dismiss()
         }
     }
 
