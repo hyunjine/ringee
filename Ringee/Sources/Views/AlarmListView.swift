@@ -60,7 +60,7 @@ struct AlarmListView: View {
                         if group == AlarmGroup.commuteGroups.first {
                             GroupTitle(title: AlarmGroup.commuteTitle)
                         }
-                        Text(group.caption(for: store.items))
+                        Text(group.caption(weekdays: store.commuteWeekdays(for: group)))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
