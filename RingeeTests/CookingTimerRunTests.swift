@@ -288,4 +288,40 @@ struct CookingTimerStoreRunTests {
         relaunched.states = [b.id: .countdown]
         #expect(CookingTimerStore(defaults: defaults, scheduler: relaunched).runs.map(\.id) == [b.id])
     }
+
+    // MARK: - 진행 중 섹션 표시 (#44)
+
+    @Test func hidesRunningSectionWithoutSavedTimers() {
+        let store = CookingTimerStore(defaults: makeDefaults(), scheduler: FakeCookingTimerScheduler())
+        #expect(store.timers.isEmpty)
+        #expect(store.showsRunningSection == false)
+    }
+
+    @Test func showsRunningSectionWithSavedTimersEvenWhenIdle() {
+        let store = CookingTimerStore(defaults: makeDefaults(), scheduler: FakeCookingTimerScheduler())
+        store.add(CookingTimer(label: "너구리", minutes: 5))
+        #expect(store.runs.isEmpty)
+        #expect(store.showsRunningSection)
+    }
+
+    @Test func hidesRunningSectionAfterDeletingLastTimer() async throws {
+        let store = CookingTimerStore(defaults: makeDefaults(), scheduler: FakeCookingTimerScheduler())
+        let ramen = CookingTimer(label: "너구리", minutes: 5)
+        store.add(ramen)
+        _ = try #require(try await store.start(ramen, at: start))
+        #expect(store.showsRunningSection)
+
+        store.delete(id: ramen.id)
+        #expect(store.runs.isEmpty)
+        #expect(store.showsRunningSection == false)
+    }
+
+    @Test func keepsRunningSectionWhileRunsRemainWithoutTimers() async throws {
+        let defaults = makeDefaults()
+        let store = CookingTimerStore(defaults: defaults, scheduler: FakeCookingTimerScheduler())
+        // 저장하지 않은 타이머로 시작한 실행만 남은 경우에도 실행을 숨기지 않는다.
+        _ = try #require(try await store.start(CookingTimer(minutes: 1), at: start))
+        #expect(store.timers.isEmpty)
+        #expect(store.showsRunningSection)
+    }
 }

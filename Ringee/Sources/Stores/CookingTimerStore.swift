@@ -32,6 +32,12 @@ final class CookingTimerStore {
         }
     }
 
+    /// "진행 중" 섹션을 보일지. 저장한 타이머가 하나도 없으면 숨기고 "내 요리" 빈 상태만 보여 준다. (#44)
+    /// 남아 있는 실행이 있으면 (저장소 밖에서 지워진 경우 등) 숨기지 않는다.
+    var showsRunningSection: Bool {
+        !timers.isEmpty || !runs.isEmpty
+    }
+
     func timer(id: CookingTimer.ID) -> CookingTimer? {
         timers.first { $0.id == id }
     }
