@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # 다음 버전 개발 브랜치를 연다.
-#   1. prod (지금 출시된 코드) 끝에서 develop/vX.Y.Z 생성
+#   1. release (지금 출시된 코드) 끝에서 develop/vX.Y.Z 생성
 #   2. 첫 커밋으로 버전 이름 (MARKETING_VERSION) 을 X.Y.Z 로 (scripts/version.sh set)
 #   3. 레포 default branch 를 develop/vX.Y.Z 로 변경
 #
 # 사용: scripts/create-dev-branch.sh X.Y.Z [--source <브랜치>] [--yes]
-#   --source  갈라질 브랜치 (기본: prod)
+#   --source  갈라질 브랜치 (기본: release)
 #   --yes     확인 질문을 건너뛴다 (create-dev-branch 스킬이 사용자에게 먼저 묻고 넘긴다)
 #
 # 이전 개발 브랜치 (지금 default branch) 에만 있는 커밋 (출시 뒤 머지) 은 새 브랜치에
@@ -55,7 +55,7 @@ if git ls-remote --exit-code --tags origin "v$VERSION" > /dev/null; then
   die "v$VERSION 은 이미 출시된 버전이다 (태그가 있다)"
 fi
 
-[ -n "$SOURCE" ] || SOURCE=prod
+[ -n "$SOURCE" ] || SOURCE=release
 git rev-parse --verify --quiet "origin/$SOURCE" > /dev/null || die "origin/$SOURCE 가 없다"
 OLD_DEFAULT=$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)
 git rev-parse --verify --quiet "origin/$OLD_DEFAULT" > /dev/null || die "origin/$OLD_DEFAULT 가 없다"
