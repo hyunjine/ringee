@@ -91,6 +91,7 @@ CI 는 **브랜치에 커밋하지 않는다.** 버전 이름은 브랜치를 �
 |---|---|---|
 | `release-check.yml` · `Release Check` | `release` 대상 PR | head 가 `develop/vX.Y.Z` · 버전 이름 = X.Y.Z · `vX.Y.Z` 태그 없음 · CHANGELOG 섹션 있음. release 의 required check |
 | `release.yml` · `Release` | `release` push | 태그 `vX.Y.Z` · GitHub Release `vX.Y.Z (빌드)` 생성. 태그가 이미 있으면 건너뛴다 — 실패하면 Re-run 해도 된다 |
+| `release-drafter.yml` · `Release Drafter` | `develop/**` push · 대상 PR | GitHub Releases 에 draft `vX.Y.Z` 를 PR 라벨별로 초안 · 갱신 (설정 `.github/release-drafter.yml`). 게시는 하지 않는다 — release 머지 뒤 Release 가 남은 draft 를 지운다 |
 | `delete-merged-branch.yml` | `develop/**` 로 머지된 PR | 작업 브랜치 삭제 (장기 브랜치 · 다른 열린 PR 이 쓰는 브랜치는 남긴다) |
 
 secret 은 필요 없다 (`GITHUB_TOKEN` 만 쓴다).

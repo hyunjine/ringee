@@ -77,3 +77,23 @@ jobs:
             echo "- 이전 릴리즈: ${PREV:-없음}"
             echo "- $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Release Drafter (release-drafter.yml) 가 만든 같은 이름의 draft 가 남아 있으면 지운다.
+      # draft 의 tagName 은 게시된 릴리즈와 같아 `gh release delete <tag>` 는 게시본을 지울 수 있다 —
+      # draft 만 release id 로 지운다. 없으면 아무것도 안 한다.
+      - name: 남은 draft 정리
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NAME="v$(scripts/version.sh get)"
+          IDS=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.draft == true and .name == \"$NAME\") | .id" || true)
+          if [ -z "$IDS" ]; then
+            echo "$NAME draft 없음"
+            exit 0
+          fi
+          for ID in $IDS; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$ID" && echo "draft $NAME (id $ID) 삭제" ||
+              echo "::warning::draft $NAME (id $ID) 삭제 실패"
+          done
