@@ -6,7 +6,7 @@
 #   scripts/version.sh set X.Y.Z         파일 안의 MARKETING_VERSION 을 모두 X.Y.Z 로 바꾼다 (커밋하지 않는다)
 #   scripts/version.sh build-number [<ref>]
 #                                        빌드 번호 = ref (기본 HEAD) 의 first-parent 커밋 수.
-#                                        prod 는 승격 PR 의 merge commit 으로만 늘어나므로 출시마다 정확히 1 씩 커진다.
+#                                        release 는 승격 PR 의 merge commit 으로만 늘어나므로 출시마다 정확히 1 씩 커진다.
 #
 # 읽는 형식 (한 파일 안의 모든 MARKETING_VERSION 이 같은 값이어야 한다):
 #   xcconfig  MARKETING_VERSION = 1.2.3

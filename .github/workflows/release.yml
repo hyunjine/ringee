@@ -1,15 +1,15 @@
 name: Release
 
-# prod 에 push 되면 (develop/vX.Y.Z → prod 승격 PR 머지) 태그 vX.Y.Z 와 GitHub Release 를 만든다.
+# release 에 push 되면 (develop/vX.Y.Z → release 승격 PR 머지) 태그 vX.Y.Z 와 GitHub Release 를 만든다.
 #   - 버전 이름: scripts/version.sh get
-#   - 빌드 번호: scripts/version.sh build-number — prod 의 first-parent 커밋 수 (출시마다 + 1)
+#   - 빌드 번호: scripts/version.sh build-number — release 의 first-parent 커밋 수 (출시마다 + 1)
 #   - 본문: 사용자 노트 (CHANGELOG.md 의 '## [X.Y.Z]' 섹션) + 개발자 노트 (직전 릴리즈 이후 머지된 PR, .github/release.yml 라벨 분류)
 #
 # 스토어 · TestFlight 업로드는 하지 않는다. CI 는 브랜치에 커밋하지 않는다.
 # vX.Y.Z 태그가 이미 있으면 건너뛴다 — 실패했을 때 Re-run 해도 안전하다.
 on:
   push:
-    branches: [prod]
+    branches: [release]
 
 concurrency:
   group: release
@@ -77,3 +77,23 @@ jobs:
             echo "- 이전 릴리즈: ${PREV:-없음}"
             echo "- $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Release Drafter (release-drafter.yml) 가 만든 같은 이름의 draft 가 남아 있으면 지운다.
+      # draft 의 tagName 은 게시된 릴리즈와 같아 `gh release delete <tag>` 는 게시본을 지울 수 있다 —
+      # draft 만 release id 로 지운다. 없으면 아무것도 안 한다.
+      - name: 남은 draft 정리
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NAME="v$(scripts/version.sh get)"
+          IDS=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.draft == true and .name == \"$NAME\") | .id" || true)
+          if [ -z "$IDS" ]; then
+            echo "$NAME draft 없음"
+            exit 0
+          fi
+          for ID in $IDS; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$ID" && echo "draft $NAME (id $ID) 삭제" ||
+              echo "::warning::draft $NAME (id $ID) 삭제 실패"
+          done
