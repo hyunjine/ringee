@@ -1,7 +1,7 @@
 name: Release Check
 
-# develop/vX.Y.Z → prod 승격 PR 을 머지 전에 검사한다 — 머지 뒤 Release (release.yml) 가 엉뚱한 버전 ·
-# 빈 노트로 나가지 않게. prod ruleset 의 required status check 다 (docs/release.md).
+# develop/vX.Y.Z → release 승격 PR 을 머지 전에 검사한다 — 머지 뒤 Release (release.yml) 가 엉뚱한 버전 ·
+# 빈 노트로 나가지 않게. release ruleset 의 required status check 다 (docs/release.md).
 #   1. head 가 develop/vX.Y.Z 인지
 #   2. 버전 이름 (scripts/version.sh get) 이 브랜치 이름의 X.Y.Z 와 같은지
 #      (버전은 scripts/create-dev-branch.sh 가 브랜치를 만들 때 맞춰 둔다 — 손으로 바꾼 경우를 잡는다)
@@ -9,7 +9,7 @@ name: Release Check
 #   4. CHANGELOG.md 에 '## [X.Y.Z]' 섹션이 있고 항목이 있는지 (scripts/release-notes.sh)
 on:
   pull_request:
-    branches: [prod]
+    branches: [release]
     types: [opened, edited, reopened, synchronize]
 
 concurrency:
@@ -36,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$HEAD_REF" =~ ^develop/v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
-            { echo "::error::prod 로는 develop/vX.Y.Z 브랜치에서만 PR 할 수 있다 (지금: $HEAD_REF)"; exit 1; }
+            { echo "::error::release 로는 develop/vX.Y.Z 브랜치에서만 PR 할 수 있다 (지금: $HEAD_REF)"; exit 1; }
           EXPECTED="${HEAD_REF#develop/v}"
 
           ACTUAL=$(scripts/version.sh get)
@@ -54,7 +54,7 @@ jobs:
           {
             echo "### v$EXPECTED 출시 준비 OK"
             echo
-            echo "빌드 번호는 머지 뒤 prod 커밋 수로 정해진다 (지금 prod + 1)."
+            echo "빌드 번호는 머지 뒤 release 커밋 수로 정해진다 (지금 release + 1)."
             echo
             echo "#### 사용자 노트 미리보기"
             cat notes.md

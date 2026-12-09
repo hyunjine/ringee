@@ -2,7 +2,7 @@ name: Delete merged branch
 
 # develop/vX.Y.Z 로 머지된 PR 의 head 브랜치 (작업 브랜치) 를 지운다.
 # 레포 설정의 「Automatically delete head branches」 는 끈다 — 그 설정은 base 와 상관없이 head 를 지워서
-# develop/vX.Y.Z → prod 승격 PR 을 머지하면 develop 브랜치까지 지운다. 이 워크플로는 base 가 develop/** 인 PR 만 본다.
+# develop/vX.Y.Z → release 승격 PR 을 머지하면 develop 브랜치까지 지운다. 이 워크플로는 base 가 develop/** 인 PR 만 본다.
 on:
   pull_request:
     types: [closed]
@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           # 장기 브랜치는 head 여도 지우지 않는다.
           case "$HEAD_REF" in
-            develop/*|prod)
+            develop/*|release)
               echo "$HEAD_REF 는 장기 브랜치라 지우지 않는다"
               exit 0
               ;;
