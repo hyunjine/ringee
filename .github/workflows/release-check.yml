@@ -6,7 +6,7 @@ name: Release Check
 #   2. 버전 이름 (scripts/version.sh get) 이 브랜치 이름의 X.Y.Z 와 같은지
 #      (버전은 scripts/create-dev-branch.sh 가 브랜치를 만들 때 맞춰 둔다 — 손으로 바꾼 경우를 잡는다)
 #   3. vX.Y.Z 태그가 아직 없는지 (이미 출시된 버전)
-#   4. CHANGELOG.md 에 '## [X.Y.Z]' 섹션이 있고 항목이 있는지 (scripts/release-notes.sh)
+#   4. PR 본문 (= 사용자 노트) 에 목록 항목이 있는지 (scripts/release-notes.sh). 본문을 고치면 (edited) 다시 돈다.
 on:
   pull_request:
     branches: [release]
@@ -32,6 +32,8 @@ jobs:
       - name: 브랜치 · 버전 · 태그 · 릴리즈 노트 확인
         env:
           HEAD_REF: ${{ github.head_ref }}
+          # 본문은 스크립트에 끼워 넣지 않고 env 로만 넘긴다 (주입 방지).
+          PR_BODY: ${{ github.event.pull_request.body }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -47,8 +49,8 @@ jobs:
             echo "::error::v$EXPECTED 태그가 이미 있다 — 이미 출시된 버전이다. 버전을 올린 develop 브랜치로 PR 한다."; exit 1
           fi
 
-          if ! scripts/release-notes.sh "$EXPECTED" > notes.md 2> err.txt; then
-            echo "::error::$(cat err.txt) — docs/release.md 「릴리즈 노트」 참고"; exit 1
+          if ! printf '%s' "${PR_BODY:-}" | scripts/release-notes.sh > notes.md 2> err.txt; then
+            echo "::error::$(cat err.txt) — PR 본문에 사용자 노트를 쓴다. docs/release.md 「릴리즈 노트」 참고"; exit 1
           fi
 
           {
