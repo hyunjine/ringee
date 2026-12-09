@@ -52,6 +52,6 @@ tuist generate        # Ringee.xcworkspace 생성 후 열기
 
 - `develop/vX.Y.Z` — 다음 출시 버전의 개발 브랜치이자 default branch. 모든 작업 PR 의 base.
 - `release` — 출시된 코드. 승격 PR 이 머지되면 태그와 GitHub Release 가 자동으로 만들어진다.
-- 사용자 노트는 `CHANGELOG.md` 에 버전별로 쓰고, 개발 중에는 Release Drafter 가 PR 라벨로 draft 를 갱신한다.
+- 사용자 노트는 승격 PR (`develop/vX.Y.Z → release`) 본문에 쓴다. 개발자 노트는 머지된 PR 라벨로 자동 분류된다.
 
 자세한 흐름 · 버전 규칙 · CI 는 [`docs/release.md`](docs/release.md) 참고.

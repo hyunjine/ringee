@@ -17,8 +17,7 @@ setting/#20-ci ──┘        (default branch)
 |---|---|---|---|
 | 버전 시작 | Admin 이 `scripts/create-dev-branch.sh X.Y.Z` (Claude 에서는 `/create-dev-branch X.Y.Z`) | `release` 에서 `develop/vX.Y.Z` 생성 · 버전 이름 `X.Y.Z` 커밋 · default branch 변경 | 새 base 브랜치 알리기 |
 | 개발 | 작업 브랜치 → `develop/vX.Y.Z` PR | 머지되면 작업 브랜치 자동 삭제 | 리뷰 · 머지 |
-| 릴리즈 노트 | `develop/vX.Y.Z` 에 일반 PR | — | `CHANGELOG.md` 에 `## [X.Y.Z] - 날짜` 섹션 쓰기 |
-| 승격 PR | `develop/vX.Y.Z → release` PR 열기 | Release Check 가 브랜치 이름 · 버전 · 태그 · 노트 확인 | Summary 의 노트 미리보기 확인 |
+| 승격 PR | `develop/vX.Y.Z → release` PR 열기 | Release Check 가 브랜치 이름 · 버전 · 태그 · PR 본문 (사용자 노트) 확인 | PR 본문에 사용자 노트 쓰기 · Summary 의 노트 미리보기 확인 |
 | 릴리즈 | 승격 PR 머지 (merge commit) | Release 가 태그 `vX.Y.Z` · GitHub Release `vX.Y.Z` 생성 | Summary 확인 · 필요하면 release 에서 아카이브 |
 
 CI 는 **브랜치에 커밋하지 않는다.** 버전 이름은 브랜치를 만들 때 `scripts/create-dev-branch.sh` 가 커밋하고, 빌드 번호는 저장하지 않고 계산한다.
@@ -41,8 +40,8 @@ CI 는 **브랜치에 커밋하지 않는다.** 버전 이름은 브랜치를 �
 `release` 로는 `develop/vX.Y.Z` 만 PR 할 수 있으므로 같은 흐름을 따른다.
 
 1. `scripts/create-dev-branch.sh X.Y.(Z+1)` — `release` 에서 갈라진다 (default branch 도 옮겨진다)
-2. `fix/#N-...` → `develop/vX.Y.(Z+1)` PR · 머지, CHANGELOG 섹션 추가
-3. `develop/vX.Y.(Z+1) → release` 승격 → 자동 릴리즈
+2. `fix/#N-...` → `develop/vX.Y.(Z+1)` PR · 머지
+3. `develop/vX.Y.(Z+1) → release` 승격 (본문에 사용자 노트) → 자동 릴리즈
 4. 진행 중이던 다음 버전 개발 브랜치에 `release` 를 머지해 수정을 반영하고, default branch 를 그 브랜치로 되돌린다 (`gh repo edit --default-branch develop/vA.B.C`)
 
 ## 버전
@@ -64,11 +63,12 @@ CI 는 **브랜치에 커밋하지 않는다.** 버전 이름은 브랜치를 �
 
 ## 릴리즈 노트
 
-승격 PR 을 열기 전에 개발 브랜치에서 `CHANGELOG.md` 맨 위 (설명 아래) 에 섹션을 일반 PR 로 넣는다.
+사용자 노트는 **승격 PR (`develop/vX.Y.Z → release`) 본문** 에 쓴다. 따로 파일을 두지 않는다.
+
+- 제목: `[Release] vX.Y.Z`
+- 본문: 사용자에게 보일 변화를 한국어 목록으로. 예:
 
 ```markdown
-## [1.2.0] - 2026-12-01
-
 ### 신규 기능
 - 위젯에서 오늘 일정을 바로 볼 수 있어요.
 
@@ -79,19 +79,27 @@ CI 는 **브랜치에 커밋하지 않는다.** 버전 이름은 브랜치를 �
 - 알림을 눌러도 화면이 열리지 않던 문제 해결.
 ```
 
-- 머리는 정확히 `## [X.Y.Z]` 로 시작한다. 다음 `## [` 제목 전까지가 노트다. 목록 항목 (`- `) 이 하나 이상 있어야 한다.
+- 규칙 (`scripts/release-notes.sh`): PR 본문 전체에서 HTML 주석 (`<!-- ... -->`) 과 `🤖 Generated with ...` 줄을 빼고
+  앞뒤 빈 줄을 지운 것이 사용자 노트다. 목록 항목 (`- `) 이 하나 이상 있어야 한다. 남기고 싶은 메모는 HTML 주석으로 쓴다.
 - 개발 용어 대신 사용자가 체감하는 변화를 `~해요` 체로 쓴다.
-- GitHub Release 본문 = 이 섹션 + `## 개발자 노트` (직전 릴리즈 이후 머지된 PR, 라벨별 분류 — `.github/release.yml`).
+- 무엇이 바뀌었는지는 직전 태그와 비교해 모은다:
+  ```bash
+  git fetch origin --tags
+  git log --oneline --first-parent vPREV..origin/develop/vX.Y.Z
+  gh pr list --base develop/vX.Y.Z --state merged
+  ```
+- Release Check 가 본문을 검사하고 Summary 에 노트 미리보기를 보여 준다. 본문을 고치면 다시 돈다.
+  머지 뒤 Release 가 같은 규칙으로 본문을 읽는다 — 머지 뒤 실패했다면 PR 본문을 고치고 Re-run 한다.
+- GitHub Release 본문 = 사용자 노트 + `## 개발자 노트` (직전 릴리즈 이후 머지된 PR, 라벨별 분류 — `.github/release.yml`).
   PR 에 라벨 (`💻 Feat` · `🛠️ Fix` · `🔥 Bug` · `🪄 Refactor` · `⚙️ Setting`) 을 붙여야 분류된다. 승격 PR 자신은 빠진다.
-- 확인: `scripts/release-notes.sh X.Y.Z` 가 CI 와 같은 규칙으로 섹션을 출력한다.
+- 로컬 확인: `gh pr view <PR 번호> --json body --jq .body | scripts/release-notes.sh`
 
 ## CI
 
 | 워크플로 | 트리거 | 하는 일 |
 |---|---|---|
-| `release-check.yml` · `Release Check` | `release` 대상 PR | head 가 `develop/vX.Y.Z` · 버전 이름 = X.Y.Z · `vX.Y.Z` 태그 없음 · CHANGELOG 섹션 있음. release 의 required check |
-| `release.yml` · `Release` | `release` push | 태그 `vX.Y.Z` · GitHub Release `vX.Y.Z` 생성. 태그가 이미 있으면 건너뛴다 — 실패하면 Re-run 해도 된다 |
-| `release-drafter.yml` · `Release Drafter` | `develop/**` push · 대상 PR | GitHub Releases 에 draft `vX.Y.Z` 를 PR 라벨별로 초안 · 갱신 (설정 `.github/release-drafter.yml`). 게시는 하지 않는다 — release 머지 뒤 Release 가 남은 draft 를 지운다 |
+| `release-check.yml` · `Release Check` | `release` 대상 PR (열기 · 본문 수정 · push) | head 가 `develop/vX.Y.Z` · 버전 이름 = X.Y.Z · `vX.Y.Z` 태그 없음 · PR 본문에 사용자 노트 있음. release 의 required check |
+| `release.yml` · `Release` | `release` push | 승격 PR 본문 + 개발자 노트로 태그 `vX.Y.Z` · GitHub Release `vX.Y.Z` 생성. 태그가 이미 있으면 건너뛴다 — 실패하면 Re-run 해도 된다 |
 | `delete-merged-branch.yml` | `develop/**` 로 머지된 PR | 작업 브랜치 삭제 (장기 브랜치 · 다른 열린 PR 이 쓰는 브랜치는 남긴다) |
 
 secret 은 필요 없다 (`GITHUB_TOKEN` 만 쓴다).

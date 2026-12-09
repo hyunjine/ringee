@@ -2,7 +2,7 @@ name: Release
 
 # release 에 push 되면 (develop/vX.Y.Z → release 승격 PR 머지) 태그 vX.Y.Z 와 GitHub Release 를 만든다.
 #   - 제목: vX.Y.Z (버전 이름: scripts/version.sh get)
-#   - 본문: 사용자 노트 (CHANGELOG.md 의 '## [X.Y.Z]' 섹션) + 개발자 노트 (직전 릴리즈 이후 머지된 PR, .github/release.yml 라벨 분류)
+#   - 본문: 사용자 노트 (승격 PR 본문, scripts/release-notes.sh) + 개발자 노트 (직전 릴리즈 이후 머지된 PR, .github/release.yml 라벨 분류)
 #
 # 스토어 · TestFlight 업로드는 하지 않는다. CI 는 브랜치에 커밋하지 않는다.
 # vX.Y.Z 태그가 이미 있으면 건너뛴다 — 실패했을 때 Re-run 해도 안전하다.
@@ -43,17 +43,24 @@ jobs:
             exit 0
           fi
 
-          # 사용자 노트 — Release Check 와 같은 규칙. 없으면 실패 (승격 PR 검사를 건너뛰고 머지한 경우).
-          scripts/release-notes.sh "$VER" > user.md
+          # 사용자 노트 — 이 커밋을 만든 승격 PR 의 본문. Release Check 와 같은 규칙 (scripts/release-notes.sh).
+          # PR 을 못 찾거나 (직접 push) 노트가 없으면 실패한다. PR 본문을 고친 뒤 Re-run 하면 된다.
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0] // {}' > pr.json
+          PROMO=$(jq -r '.number // empty' pr.json)
+          if [ -z "$PROMO" ]; then
+            echo "::error::$GITHUB_SHA 를 만든 승격 PR 을 찾지 못했다 — 사용자 노트를 읽을 수 없다"; exit 1
+          fi
+          if ! jq -r '.body // ""' pr.json | scripts/release-notes.sh > user.md 2> err.txt; then
+            echo "::error::승격 PR #$PROMO: $(cat err.txt) — PR 본문을 고친 뒤 Re-run 한다"; exit 1
+          fi
 
-          # 개발자 노트 — GitHub 자동 생성. 승격 PR 자신 (이 커밋을 만든 PR) 은 뺀다.
+          # 개발자 노트 — GitHub 자동 생성. 승격 PR 자신은 뺀다.
           PREV=$(gh release list --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[0].tagName // empty')
           ARGS=(-f tag_name="$TAG" -f target_commitish="$GITHUB_SHA")
           if [ -n "$PREV" ]; then ARGS+=(-f previous_tag_name="$PREV"); fi
-          PROMO=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].number // empty' 2> /dev/null || true)
           gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${ARGS[@]}" --jq .body \
             | sed -e '/^<!--.*-->$/d' -e "/^## What's Changed/d" \
-            | { if [ -n "$PROMO" ]; then grep -vE "/pull/${PROMO}\$" || true; else cat; fi; } > dev.md
+            | { grep -vE "/pull/${PROMO}\$" || true; } > dev.md
 
           {
             cat user.md
@@ -69,26 +76,7 @@ jobs:
             echo "### $TAG 릴리즈 생성"
             echo
             echo "- 버전 이름: $VER"
+            echo "- 승격 PR: #$PROMO"
             echo "- 이전 릴리즈: ${PREV:-없음}"
             echo "- $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      # Release Drafter (release-drafter.yml) 가 만든 같은 이름의 draft 가 남아 있으면 지운다.
-      # draft 의 tagName 은 게시된 릴리즈와 같아 `gh release delete <tag>` 는 게시본을 지울 수 있다 —
-      # draft 만 release id 로 지운다. 없으면 아무것도 안 한다.
-      - name: 남은 draft 정리
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          NAME="v$(scripts/version.sh get)"
-          IDS=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-            --jq ".[] | select(.draft == true and .name == \"$NAME\") | .id" || true)
-          if [ -z "$IDS" ]; then
-            echo "$NAME draft 없음"
-            exit 0
-          fi
-          for ID in $IDS; do
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$ID" && echo "draft $NAME (id $ID) 삭제" ||
-              echo "::warning::draft $NAME (id $ID) 삭제 실패"
-          done
