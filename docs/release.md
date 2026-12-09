@@ -3,13 +3,13 @@
 브랜치 · 버전 · 릴리즈 흐름. `scripts/version.sh` · `scripts/release-notes.sh` · `scripts/create-dev-branch.sh` ·
 `.github/workflows/release-check.yml` · `release.yml` · 버전 파일 (`Configs/Version.xcconfig`) 을 고치기 전에 읽는다.
 
-스토어 · TestFlight 업로드는 하지 않는다. release 머지로 **태그 · 버전 이름 · 빌드 번호 · 릴리즈 노트를 GitHub Release 에 남기는 것**까지가 자동이다.
+스토어 · TestFlight 업로드는 하지 않는다. release 머지로 **태그 · 릴리즈 노트를 GitHub Release `vX.Y.Z` 로 남기는 것**까지가 자동이다.
 
 ## 한눈에 보기
 
 ```
 feat/#12-login ──┐
-fix/#15-crash ───┼─PR─▶ develop/vX.Y.Z ──승격 PR─▶ release ──(자동)──▶ 태그 vX.Y.Z + GitHub Release "vX.Y.Z (빌드)"
+fix/#15-crash ───┼─PR─▶ develop/vX.Y.Z ──승격 PR─▶ release ──(자동)──▶ 태그 vX.Y.Z + GitHub Release "vX.Y.Z"
 setting/#20-ci ──┘        (default branch)
 ```
 
@@ -19,7 +19,7 @@ setting/#20-ci ──┘        (default branch)
 | 개발 | 작업 브랜치 → `develop/vX.Y.Z` PR | 머지되면 작업 브랜치 자동 삭제 | 리뷰 · 머지 |
 | 릴리즈 노트 | `develop/vX.Y.Z` 에 일반 PR | — | `CHANGELOG.md` 에 `## [X.Y.Z] - 날짜` 섹션 쓰기 |
 | 승격 PR | `develop/vX.Y.Z → release` PR 열기 | Release Check 가 브랜치 이름 · 버전 · 태그 · 노트 확인 | Summary 의 노트 미리보기 확인 |
-| 릴리즈 | 승격 PR 머지 (merge commit) | Release 가 태그 `vX.Y.Z` · GitHub Release `vX.Y.Z (빌드)` 생성 | Summary 확인 · 필요하면 release 에서 아카이브 |
+| 릴리즈 | 승격 PR 머지 (merge commit) | Release 가 태그 `vX.Y.Z` · GitHub Release `vX.Y.Z` 생성 | Summary 확인 · 필요하면 release 에서 아카이브 |
 
 CI 는 **브랜치에 커밋하지 않는다.** 버전 이름은 브랜치를 만들 때 `scripts/create-dev-branch.sh` 가 커밋하고, 빌드 번호는 저장하지 않고 계산한다.
 
@@ -50,11 +50,11 @@ CI 는 **브랜치에 커밋하지 않는다.** 버전 이름은 브랜치를 �
 | 값 | 어디에 | 누가 정하나 |
 |---|---|---|
 | 버전 이름 `X.Y.Z` (`CFBundleShortVersionString`) | `Configs/Version.xcconfig` 의 `MARKETING_VERSION` | `develop/vX.Y.Z` 를 만들 때 `scripts/create-dev-branch.sh`. 손으로 바꾸면 승격 PR 의 Release Check 가 브랜치 이름과 비교해 막는다 |
-| 빌드 번호 (`CFBundleVersion`) | 저장하지 않는다 — `scripts/version.sh build-number origin/release` | `release` 의 first-parent 커밋 수. 승격 PR 의 merge commit 마다 1 씩 늘어 출시마다 + 1 이 된다. Release 제목 `vX.Y.Z (빌드)` 에 남는다 |
+| 빌드 번호 (`CFBundleVersion`) | 저장하지 않는다 — `scripts/version.sh build-number origin/release` | `release` 의 first-parent 커밋 수. 승격 PR 의 merge commit 마다 1 씩 늘어 출시마다 + 1 이 된다. Release 에는 남기지 않는다 — 아카이브할 때 넘긴다 |
 | 로컬 빌드 번호 | `CURRENT_PROJECT_VERSION` | 고정. 올리지 않는다 |
 
 - 릴리즈마다 올리는 버전 bump PR 은 없다.
-- 출시 빌드를 직접 아카이브할 때는 release 머지 뒤 `release` 에서, 빌드 번호를 넘겨 Release 와 맞춘다:
+- 출시 빌드를 직접 아카이브할 때는 release 머지 뒤 `release` 에서, 빌드 번호를 넘긴다:
   ```bash
   git fetch origin && git switch release && git pull
   xcodebuild archive -scheme <Scheme> -archivePath build/App.xcarchive \
@@ -81,7 +81,7 @@ CI 는 **브랜치에 커밋하지 않는다.** 버전 이름은 브랜치를 �
 
 - 머리는 정확히 `## [X.Y.Z]` 로 시작한다. 다음 `## [` 제목 전까지가 노트다. 목록 항목 (`- `) 이 하나 이상 있어야 한다.
 - 개발 용어 대신 사용자가 체감하는 변화를 `~해요` 체로 쓴다.
-- GitHub Release 본문 = `> 버전 X.Y.Z · 빌드 N` + 이 섹션 + `## 개발자 노트` (직전 릴리즈 이후 머지된 PR, 라벨별 분류 — `.github/release.yml`).
+- GitHub Release 본문 = 이 섹션 + `## 개발자 노트` (직전 릴리즈 이후 머지된 PR, 라벨별 분류 — `.github/release.yml`).
   PR 에 라벨 (`💻 Feat` · `🛠️ Fix` · `🔥 Bug` · `🪄 Refactor` · `⚙️ Setting`) 을 붙여야 분류된다. 승격 PR 자신은 빠진다.
 - 확인: `scripts/release-notes.sh X.Y.Z` 가 CI 와 같은 규칙으로 섹션을 출력한다.
 
@@ -90,7 +90,7 @@ CI 는 **브랜치에 커밋하지 않는다.** 버전 이름은 브랜치를 �
 | 워크플로 | 트리거 | 하는 일 |
 |---|---|---|
 | `release-check.yml` · `Release Check` | `release` 대상 PR | head 가 `develop/vX.Y.Z` · 버전 이름 = X.Y.Z · `vX.Y.Z` 태그 없음 · CHANGELOG 섹션 있음. release 의 required check |
-| `release.yml` · `Release` | `release` push | 태그 `vX.Y.Z` · GitHub Release `vX.Y.Z (빌드)` 생성. 태그가 이미 있으면 건너뛴다 — 실패하면 Re-run 해도 된다 |
+| `release.yml` · `Release` | `release` push | 태그 `vX.Y.Z` · GitHub Release `vX.Y.Z` 생성. 태그가 이미 있으면 건너뛴다 — 실패하면 Re-run 해도 된다 |
 | `release-drafter.yml` · `Release Drafter` | `develop/**` push · 대상 PR | GitHub Releases 에 draft `vX.Y.Z` 를 PR 라벨별로 초안 · 갱신 (설정 `.github/release-drafter.yml`). 게시는 하지 않는다 — release 머지 뒤 Release 가 남은 draft 를 지운다 |
 | `delete-merged-branch.yml` | `develop/**` 로 머지된 PR | 작업 브랜치 삭제 (장기 브랜치 · 다른 열린 PR 이 쓰는 브랜치는 남긴다) |
 

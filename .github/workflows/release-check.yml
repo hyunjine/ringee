@@ -54,8 +54,6 @@ jobs:
           {
             echo "### v$EXPECTED 출시 준비 OK"
             echo
-            echo "빌드 번호는 머지 뒤 release 커밋 수로 정해진다 (지금 release + 1)."
-            echo
             echo "#### 사용자 노트 미리보기"
             cat notes.md
           } >> "$GITHUB_STEP_SUMMARY"

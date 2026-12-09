@@ -1,8 +1,7 @@
 name: Release
 
 # release 에 push 되면 (develop/vX.Y.Z → release 승격 PR 머지) 태그 vX.Y.Z 와 GitHub Release 를 만든다.
-#   - 버전 이름: scripts/version.sh get
-#   - 빌드 번호: scripts/version.sh build-number — release 의 first-parent 커밋 수 (출시마다 + 1)
+#   - 제목: vX.Y.Z (버전 이름: scripts/version.sh get)
 #   - 본문: 사용자 노트 (CHANGELOG.md 의 '## [X.Y.Z]' 섹션) + 개발자 노트 (직전 릴리즈 이후 머지된 PR, .github/release.yml 라벨 분류)
 #
 # 스토어 · TestFlight 업로드는 하지 않는다. CI 는 브랜치에 커밋하지 않는다.
@@ -25,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # 빌드 번호를 커밋 수로 세고 기존 태그를 보려면 전체 히스토리가 필요하다.
+      # 기존 태그를 보고 개발자 노트를 만들려면 전체 히스토리가 필요하다.
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -43,7 +42,6 @@ jobs:
             echo "$TAG 는 이미 있다 — 건너뜀" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          BUILD=$(scripts/version.sh build-number HEAD)
 
           # 사용자 노트 — Release Check 와 같은 규칙. 없으면 실패 (승격 PR 검사를 건너뛰고 머지한 경우).
           scripts/release-notes.sh "$VER" > user.md
@@ -58,8 +56,6 @@ jobs:
             | { if [ -n "$PROMO" ]; then grep -vE "/pull/${PROMO}\$" || true; else cat; fi; } > dev.md
 
           {
-            echo "> 버전 \`$VER\` · 빌드 \`$BUILD\`"
-            echo
             cat user.md
             echo
             echo "## 개발자 노트"
@@ -67,13 +63,12 @@ jobs:
             cat dev.md
           } > notes.md
 
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG ($BUILD)" --notes-file notes.md --latest
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --latest
 
           {
-            echo "### $TAG ($BUILD) 릴리즈 생성"
+            echo "### $TAG 릴리즈 생성"
             echo
             echo "- 버전 이름: $VER"
-            echo "- 빌드 번호: $BUILD"
             echo "- 이전 릴리즈: ${PREV:-없음}"
             echo "- $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
           } >> "$GITHUB_STEP_SUMMARY"
