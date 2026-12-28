@@ -504,6 +504,8 @@ final class AlarmStore {
             // 취소를 다시 시도하는 알람은 위에서 처리했다.
             wantedIDs: Set(savedItems.values.filter(rings).map(\.id))
                 .union(quickAlarms.map(\.id))
+                // 등록은 끝났지만 아직 목록에 넣기 전인 빠른 알람
+                .union(registeringQuickAlarms.keys)
                 .union(pendingCancellations.keys),
             registeringIDs: registeringIDs,
             ownedIDs: isStorageTrusted ? nil : sessionIDs,

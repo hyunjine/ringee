@@ -15,6 +15,8 @@ private final class FakeAlarmScheduler: AlarmScheduling {
     var scheduleError: (any Error)?
     /// true 면 `release()` 할 때까지 등록이 끝나지 않는다.
     var holdsSchedule = false
+    /// 등록이 끝나 돌려주기 직전에 부른다.
+    var onScheduled: (() -> Void)?
     /// 등록한 순서 (실패한 것은 빼고)
     private(set) var scheduled: [UUID] = []
     private(set) var stopped: [UUID] = []
@@ -31,6 +33,7 @@ private final class FakeAlarmScheduler: AlarmScheduling {
         guard alarms[id] == nil else { throw Failure() }
         put(id)
         scheduled.append(id)
+        onScheduled?()
     }
 
     func cancel(id: UUID) throws {
@@ -711,6 +714,26 @@ struct AlarmStaleSnapshotTests {
         harness.scheduler.release()
         #expect(try await adding.value == saved)
         #expect(try harness.savedQuickAlarms() == [saved])
+    }
+
+    /// 등록이 끝난 뒤 목록에 넣기 전에 정리가 끼어들어도 방금 등록한 알람을 남은 알람으로 보지 않는다.
+    @Test func reconcileRightAfterSchedulingKeepsQuickAlarm() async throws {
+        let harness = try Harness()
+        let store = await harness.makeObservingStore()
+        harness.scheduler.onScheduled = {
+            Task { @MainActor in
+                for _ in 0..<20 {
+                    store.refresh()
+                    await Task.yield()
+                }
+            }
+        }
+
+        let alarm = try #require(try await store.addQuickAlarm(minutes: 5))
+        await settle()
+
+        #expect(harness.scheduler.alarms[alarm.id] != nil)
+        #expect(store.quickAlarms.map(\.id) == [alarm.id])
     }
 
     @Test func failedQuickAlarmIsNotSaved() async throws {
