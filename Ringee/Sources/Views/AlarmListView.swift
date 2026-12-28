@@ -1,8 +1,9 @@
 import AlarmKit
 import SwiftUI
 
-/// 등록된 알람 목록. 출근(사무실 · 재택) → 일반 그룹 순서로 보여 준다.
+/// 등록된 알람 목록. 출근(사무실 · 재택) → 일반 그룹 → 빠른 알람 순서로 보여 준다.
 /// 오른쪽 위 + 메뉴에서 그룹을 골라 새 알람을 추가하고, 행을 누르면 편집한다.
+/// 빠른 알람은 섹션의 버튼을 누르면 바로 등록되고 편집은 없다. (#67)
 struct AlarmListView: View {
     /// + 메뉴에서 고른 그룹으로 여는 추가 시트
     private struct AddRoute: Identifiable {
@@ -80,8 +81,9 @@ struct AlarmListView: View {
     }
 
     /// 출근 그룹은 알람이 없어도 하위 그룹(사무실 · 재택)을 항상 보여 주고, 일반 그룹은 알람이 있을 때만 보여 준다.
+    /// 빠른 알람은 버튼을 항상 보여 준다.
     /// 간격은 디자인 `01 알람 목록` 기준: 그룹 제목 22pt Bold (높이 33pt), 하위 그룹 캡션 13pt (위아래 8pt),
-    /// 하위 그룹 카드 사이 10pt, 출근 ↔ 일반 사이 20pt, 일반 제목 ↔ 카드 12pt.
+    /// 하위 그룹 카드 사이 10pt, 출근 ↔ 일반 ↔ 빠른 알람 사이 20pt, 일반 제목 ↔ 카드 12pt.
     /// List 가 섹션 헤더에 더하는 여백을 빼고 시뮬레이터에서 픽셀로 맞춘 값이라 숫자가 디자인 값과 조금 다르다.
     private var list: some View {
         List {
@@ -116,11 +118,60 @@ struct AlarmListView: View {
                         .padding(.bottom, 12)
                         .sectionHeaderStyle()
                 }
+                .listSectionSpacing(21)
             }
+
+            quickSection
         }
         .listStyle(.insetGrouped)
+        .animation(.default, value: store.quickAlarms)
         // 디자인 `List` 위 여백 0: 내비게이션 바 바로 아래에서 "출근" 제목이 시작한다.
         .contentMargins(.top, 3, for: .scrollContent)
+    }
+
+    /// 버튼은 섹션 헤더에 둔다. 알람이 없으면 카드 없이 제목과 버튼만 남고, 행이 아니라서 버튼마다 따로 눌린다.
+    private var quickSection: some View {
+        Section {
+            ForEach(store.quickAlarms) { alarm in
+                AlarmRow(time: alarm.fireDate, isEnabled: quickEnabledBinding(for: alarm), onTap: nil) {
+                    TimelineView(.periodic(from: alarm.remainingTextStart, by: 60)) { context in
+                        Text(alarm.remainingText(now: context.date))
+                    }
+                }
+            }
+            .onDelete { offsets in
+                offsets.map { store.quickAlarms[$0] }.forEach(store.deleteQuickAlarm)
+            }
+        } header: {
+            VStack(alignment: .leading, spacing: 0) {
+                GroupTitle(title: QuickAlarm.title)
+                QuickAlarmButtons(onTap: addQuickAlarm)
+            }
+            .sectionHeaderStyle()
+        }
+    }
+
+    /// 누른 순간을 기준으로 바로 등록하고, 등록되면 VoiceOver 로 울릴 시각을 알린다.
+    private func addQuickAlarm(minutes: Int) {
+        let tappedAt = Date.now
+        Task {
+            do {
+                let alarm = try await store.addQuickAlarm(minutes: minutes, at: tappedAt)
+                var announcement = AttributedString(alarm.registeredAnnouncement())
+                announcement.accessibilitySpeechAnnouncementPriority = .high
+                AccessibilityNotification.Announcement(announcement).post()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// 빠른 알람은 켜진 동안만 목록에 있다. 토글을 끄면 지운다.
+    private func quickEnabledBinding(for alarm: QuickAlarm) -> Binding<Bool> {
+        Binding(
+            get: { true },
+            set: { if !$0 { store.deleteQuickAlarm(alarm) } }
+        )
     }
 
     @ViewBuilder
@@ -130,8 +181,10 @@ struct AlarmListView: View {
             EmptyGroupRow(group: group)
         } else {
             ForEach(items) { item in
-                AlarmRow(item: item, isEnabled: enabledBinding(for: item)) {
+                AlarmRow(time: item.timeOfDay, isEnabled: enabledBinding(for: item)) {
                     editingItem = item
+                } subtitle: {
+                    Text(item.listSubtitle)
                 }
             }
             .onDelete { offsets in
@@ -177,30 +230,25 @@ struct AlarmListView: View {
 }
 
 /// 알람 한 줄 (디자인 `Ringee/Alarm Row`). 텍스트 영역을 누르면 편집하고, 오른쪽 토글로 켜고 끈다.
+/// `onTap` 이 nil 이면 (빠른 알람) 텍스트를 눌러도 아무 일이 없고 VoiceOver 도 버튼으로 읽지 않는다.
 /// 시각 48pt Light · 부제 15pt (간격 10pt), 좌우 20pt · 위아래 12pt 여백. 꺼진 알람은 텍스트를 Labels/Secondary (#3C3C43 60%) 로 흐리게 보여 준다.
 /// 버튼 안에서 `.secondary` 는 중립 회색(#7F7F7F)으로 그려져 디자인과 달라서 시스템 라벨 색을 직접 쓴다.
-private struct AlarmRow: View {
-    let item: AlarmItem
+private struct AlarmRow<Subtitle: View>: View {
+    let time: Date
     @Binding var isEnabled: Bool
-    let onTap: () -> Void
+    let onTap: (() -> Void)?
+    @ViewBuilder let subtitle: Subtitle
 
     var body: some View {
         HStack(spacing: 12) {
-            Button(action: onTap) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(item.timeOfDay, format: .dateTime.hour().minute())
-                        .font(.system(size: 48, weight: .light))
-                        .monospacedDigit()
-                    Text(item.listSubtitle)
-                        .font(.subheadline)
-                        .frame(minHeight: 20) // Subheadline 줄 높이 20pt
+            Group {
+                if let onTap {
+                    Button(action: onTap) { texts }
+                        .buttonStyle(.plain)
+                } else {
+                    texts.accessibilityElement(children: .combine)
                 }
-                .lineLimit(1)
-                .foregroundStyle(Color(uiColor: isEnabled ? .label : .secondaryLabel))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(.rect)
             }
-            .buttonStyle(.plain)
             .accessibilityValue(isEnabled ? "켜짐" : "꺼짐")
             // 구분선은 행 텍스트 시작점(20pt)에 맞춘다 (디자인 `Ringee/List Separator`).
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
@@ -213,9 +261,56 @@ private struct AlarmRow: View {
         .padding(.vertical, 12)
         .listRowInsets(EdgeInsets())
     }
+
+    private var texts: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(time, format: .dateTime.hour().minute())
+                .font(.system(size: 48, weight: .light))
+                .monospacedDigit()
+            subtitle
+                .font(.subheadline)
+                .frame(minHeight: 20) // Subheadline 줄 높이 20pt
+        }
+        .lineLimit(1)
+        .foregroundStyle(Color(uiColor: isEnabled ? .label : .secondaryLabel))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
+    }
 }
 
-/// 그룹 제목 ("출근" · "일반"). Title2 Bold, primary.
+/// 빠른 알람 버튼 줄 (5분 · 10분 · 20분 · 30분 · 1시간). 시스템 Small 버튼(높이 28pt)을 8pt 간격으로 왼쪽부터 둔다.
+/// 위 8pt (제목과의 간격) · 아래 8pt 까지 터치 영역으로 써서 44pt 를 만들고, 2pt 를 더해 카드와 10pt 를 띄운다.
+/// 글자를 크게 써서 한 줄에 안 들어가면 가로로 스크롤한다.
+private struct QuickAlarmButtons: View {
+    let onTap: (Int) -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row
+            ScrollView(.horizontal) { row }
+                .scrollIndicators(.hidden)
+                .scrollClipDisabled() // 버튼 그림자가 잘리지 않게
+        }
+        .padding(.bottom, 2)
+    }
+
+    private var row: some View {
+        HStack(spacing: 8) {
+            ForEach(QuickAlarm.minuteOptions, id: \.self) { minutes in
+                let duration = QuickAlarm.durationText(minutes: minutes)
+                Button(duration) { onTap(minutes) }
+                    .buttonStyle(.glassProminent)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .accessibilityLabel("\(duration) 뒤 알람 추가")
+                    .padding(.vertical, 8)
+                    .contentShape(.rect)
+            }
+        }
+    }
+}
+
+/// 그룹 제목 ("출근" · "일반" · "빠른 알람"). Title2 Bold, primary.
 private struct GroupTitle: View {
     let title: String
 

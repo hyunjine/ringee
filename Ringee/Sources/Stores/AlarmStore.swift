@@ -17,6 +17,8 @@ final class AlarmStore {
     }
 
     private(set) var items: [AlarmItem] = []
+    /// 아직 울리지 않은 빠른 알람 (울릴 순서, #67). `items` 와 따로 저장하고, 울리거나 끄면 지운다.
+    private(set) var quickAlarms: [QuickAlarm] = []
     private(set) var authorizationState: AlarmManager.AuthorizationState
     /// 출근 그룹(사무실 · 재택)의 요일. nil 이면 아직 정하지 않았고, 첫 출근 알람의 요일로 정한다.
     private(set) var commuteSchedule: CommuteSchedule?
@@ -25,11 +27,15 @@ final class AlarmStore {
     private let defaults: UserDefaults
     private let storageKey = "ringee.alarmItems"
     private let commuteScheduleKey = "ringee.commuteSchedule"
+    private let quickAlarmsKey = "ringee.quickAlarms"
 
     /// 저장된 알람 (AlarmKit 에 아직 남아 있는지와 상관없이)
     private var savedItems: [UUID: AlarmItem] = [:]
     /// AlarmKit 에 등록 중인 알람. 등록이 끝나기 전에 온 알람 목록에 없더라도 울린 것으로 보지 않는다.
     @ObservationIgnored private var registeringIDs: Set<UUID> = []
+    /// 등록 중이거나, 등록했지만 아직 AlarmKit 알람 목록에서 본 적 없는 빠른 알람.
+    /// 등록 전에 만들어진 목록이 늦게 도착해도 울린 것으로 보지 않는다.
+    @ObservationIgnored private var unconfirmedQuickIDs: Set<UUID> = []
     @ObservationIgnored private var observationTasks: [Task<Void, Never>] = []
 
     init(defaults: UserDefaults = .standard) {
@@ -43,9 +49,11 @@ final class AlarmStore {
         #endif
         loadSavedItems()
         loadCommuteSchedule()
+        loadQuickAlarms()
         if let alarms = try? manager.alarms {
             sync(with: alarms)
         } else {
+            removeFinishedQuickAlarms(states: nil)
             refreshItems()
         }
     }
@@ -199,6 +207,44 @@ final class AlarmStore {
         }
     }
 
+    // MARK: - Quick alarms (#67)
+
+    /// `date` (버튼을 누른 순간) 에서 정확히 `minutes` 분 뒤 한 번 울리는 알람을 등록한다.
+    /// AlarmKit 등록에 실패하면 목록에 넣지 않고 에러를 던진다.
+    @discardableResult
+    func addQuickAlarm(minutes: Int, at date: Date = .now) async throws -> QuickAlarm {
+        let alarm = QuickAlarm(minutes: minutes, after: date)
+        #if DEBUG
+        if Self.usesSampleData {
+            quickAlarms = QuickAlarm.sorted(quickAlarms + [alarm])
+            return alarm
+        }
+        #endif
+        try await ensureAuthorized()
+        unconfirmedQuickIDs.insert(alarm.id)
+        do {
+            _ = try await AlarmManager.shared.schedule(id: alarm.id, configuration: Self.configuration(for: alarm))
+        } catch {
+            unconfirmedQuickIDs.remove(alarm.id)
+            throw error
+        }
+        quickAlarms = QuickAlarm.sorted(quickAlarms + [alarm])
+        persistQuickAlarms()
+        return alarm
+    }
+
+    /// 빠른 알람을 AlarmKit 에서 취소하고 목록에서 지운다 (토글 끄기 · 밀어서 삭제).
+    func deleteQuickAlarm(_ alarm: QuickAlarm) {
+        #if DEBUG
+        if Self.usesSampleData {
+            quickAlarms.removeAll { $0.id == alarm.id }
+            return
+        }
+        #endif
+        try? manager.cancel(id: alarm.id)
+        removeQuickAlarms([alarm.id])
+    }
+
     // MARK: - Private
 
     /// 요일이 없는 출근 하위 그룹의 알람인지
@@ -295,22 +341,41 @@ final class AlarmStore {
                 time: .init(hour: item.hour, minute: item.minute),
                 repeats: .weekly(AlarmWeekday.effectiveDays(for: item.weekdays).map(\.localeWeekday))
             ))
-        let alert = makeAlert(title: item.label, snoozeEnabled: item.snoozeEnabled)
+        return configuration(
+            schedule: schedule,
+            title: item.label,
+            snoozeMinutes: item.snoozeEnabled ? item.snoozeMinutes : nil,
+            sound: item.sound
+        )
+    }
+
+    /// 빠른 알람의 AlarmKit 설정. 초까지 포함한 시점에 기본 사운드로 한 번만 울리고, 다시 알림은 없다.
+    private nonisolated static func configuration(for alarm: QuickAlarm) -> AlarmManager.AlarmConfiguration<RingeeAlarmMetadata> {
+        configuration(schedule: .fixed(alarm.fireDate), title: QuickAlarm.title, snoozeMinutes: nil, sound: .systemDefault)
+    }
+
+    /// `snoozeMinutes` 가 nil 이면 다시 알림 없이 울린다.
+    private nonisolated static func configuration(
+        schedule: Alarm.Schedule,
+        title: String,
+        snoozeMinutes: Int?,
+        sound: AlarmSound
+    ) -> AlarmManager.AlarmConfiguration<RingeeAlarmMetadata> {
         let presentation = AlarmPresentation(
-            alert: alert,
-            countdown: item.snoozeEnabled ? AlarmPresentation.Countdown(title: "다시 알림") : nil
+            alert: makeAlert(title: title, snoozeEnabled: snoozeMinutes != nil),
+            countdown: snoozeMinutes == nil ? nil : AlarmPresentation.Countdown(title: "다시 알림")
         )
         let attributes = AlarmAttributes<RingeeAlarmMetadata>(
             presentation: presentation,
             tintColor: .orange
         )
         return AlarmManager.AlarmConfiguration(
-            countdownDuration: item.snoozeEnabled
-                ? Alarm.CountdownDuration(preAlert: nil, postAlert: TimeInterval(item.snoozeMinutes * 60))
-                : nil,
+            countdownDuration: snoozeMinutes.map {
+                Alarm.CountdownDuration(preAlert: nil, postAlert: TimeInterval($0 * 60))
+            },
             schedule: schedule,
             attributes: attributes,
-            sound: item.sound.alertSound
+            sound: sound.alertSound
         )
     }
 
@@ -357,8 +422,13 @@ final class AlarmStore {
     /// 울린 알람도 사용자가 삭제하기 전까지 목록에 남는다.
     /// AlarmKit 목록에는 요리 타이머 실행(`CookingTimerStore.runs`)도 섞여 있으므로, 저장된 알람 ID 만 다룬다.
     /// 켜져 있던 "반복 안 함" 알람이 AlarmKit 에서 사라졌으면 울린 것으로 보고 꺼진 상태로 바꾼다.
+    /// 빠른 알람만 예외로, 울리기 시작하면 목록에서 지운다.
     private func sync(with alarms: [Alarm]) {
-        if manager.authorizationState == .authorized {
+        let isAuthorized = manager.authorizationState == .authorized
+        removeFinishedQuickAlarms(
+            states: isAuthorized ? Dictionary(alarms.map { ($0.id, $0.state) }) { $1 } : nil
+        )
+        if isAuthorized {
             let fired = Self.firedOneTimeIDs(
                 in: savedItems.values,
                 liveIDs: Set(alarms.map(\.id)).union(registeringIDs)
@@ -375,6 +445,56 @@ final class AlarmStore {
     /// `liveIDs` 에는 AlarmKit 에 남아 있거나 등록 중인 알람 ID 를 넘긴다.
     nonisolated static func firedOneTimeIDs(in items: some Sequence<AlarmItem>, liveIDs: Set<UUID>) -> Set<UUID> {
         Set(items.filter { $0.isEnabled && $0.isOneTime && !liveIDs.contains($0.id) }.map(\.id))
+    }
+
+    /// 울리는 중이거나 이미 끝난 빠른 알람의 ID.
+    /// - 울릴 시점이 지났으면 끝난 것이다 (앱이 꺼져 있는 동안 울린 경우 포함).
+    /// - 울리는 중(`alerting`)이거나 AlarmKit 에서 사라졌으면 끝난 것이다.
+    ///   단, `unconfirmedIDs` (등록 중이거나 등록 직후라 아직 목록에서 본 적 없는 알람) 는 없어도 끝난 것으로 보지 않는다.
+    ///
+    /// `states` 는 AlarmKit 의 알람 상태. 권한이 없어 믿을 수 없으면 nil 을 넘기고, 그때는 시점만 본다.
+    nonisolated static func finishedQuickAlarmIDs(
+        in alarms: some Sequence<QuickAlarm>,
+        states: [UUID: Alarm.State]?,
+        unconfirmedIDs: Set<UUID>,
+        now: Date
+    ) -> Set<UUID> {
+        Set(alarms.filter { alarm in
+            if alarm.fireDate <= now { return true }
+            guard let states else { return false }
+            guard let state = states[alarm.id] else { return !unconfirmedIDs.contains(alarm.id) }
+            return state == .alerting
+        }.map(\.id))
+    }
+
+    /// 울렸거나 끝난 빠른 알람을 목록에서만 지운다. AlarmKit 에서 취소하면 울리던 소리가 멈추므로 취소하지 않는다.
+    private func removeFinishedQuickAlarms(states: [UUID: Alarm.State]?) {
+        if let states { unconfirmedQuickIDs.subtract(states.keys) }
+        let finished = Self.finishedQuickAlarmIDs(
+            in: quickAlarms,
+            states: states,
+            unconfirmedIDs: unconfirmedQuickIDs,
+            now: .now
+        )
+        if !finished.isEmpty { removeQuickAlarms(finished) }
+    }
+
+    private func removeQuickAlarms(_ ids: Set<UUID>) {
+        quickAlarms.removeAll { ids.contains($0.id) }
+        unconfirmedQuickIDs.subtract(ids)
+        persistQuickAlarms()
+    }
+
+    private func loadQuickAlarms() {
+        guard let data = defaults.data(forKey: quickAlarmsKey),
+              let decoded = try? JSONDecoder().decode([QuickAlarm].self, from: data)
+        else { return }
+        quickAlarms = QuickAlarm.sorted(decoded)
+    }
+
+    private func persistQuickAlarms() {
+        let data = try? JSONEncoder().encode(quickAlarms)
+        defaults.set(data, forKey: quickAlarmsKey)
     }
 
     private func refreshItems() {
@@ -433,6 +553,7 @@ final class AlarmStore {
         ]
         savedItems = Dictionary(uniqueKeysWithValues: samples.map { ($0.id, $0) })
         commuteSchedule = CommuteSchedule(office: [.monday, .tuesday, .thursday])
+        quickAlarms = [QuickAlarm(minutes: 10, after: .now)]
         refreshItems()
     }
     #endif
