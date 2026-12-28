@@ -1,32 +1,29 @@
 #!/usr/bin/env bash
-# CHANGELOG.md 의 `## [X.Y.Z]` 섹션 본문 (다음 `## [` 제목 전까지, 앞뒤 빈 줄 제외) 을 출력한다.
-# 섹션이 없거나 목록 항목 (`- ...`) 이 하나도 없으면 실패한다.
+# 승격 PR (develop/vX.Y.Z → release) 본문을 표준 입력으로 받아 사용자 노트로 다듬어 출력한다.
+#   - HTML 주석 (<!-- ... -->, 여러 줄 포함) 을 지운다
+#   - `🤖 Generated with ...` 줄을 지운다
+#   - 앞뒤 빈 줄을 지운다
+# 남은 본문이 비었거나 목록 항목 (`- ...`) 이 하나도 없으면 실패한다.
 #
-#   scripts/release-notes.sh X.Y.Z
+#   scripts/release-notes.sh < body.md
+#   gh pr view <PR 번호> --json body --jq .body | scripts/release-notes.sh
 #
 # Release Check (승격 PR 검사) 와 Release (GitHub Release 생성) 가 같은 규칙으로 읽도록 둘 다 이 스크립트를 쓴다.
 set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
 
-V="${1:-}"
-V="${V#v}"
-[[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "버전은 X.Y.Z 형식이어야 한다 (받은 값: '$V')"
-
-cd "$(git rev-parse --show-toplevel)"
-[ -f CHANGELOG.md ] || die "CHANGELOG.md 가 없다"
-
-# `## [X.Y.Z]` 로 시작하는 줄만 머리로 본다 — `## [X.Y.Z · 메모]` 나 `## [X.Y.Z0]` 는 아니다.
-NOTES=$(tr -d '\r' < CHANGELOG.md | awk -v h="## [$V]" '
-  index($0, h) == 1 { f = 1; next }
-  f && /^## \[/     { exit }
-  f {
-    if (NF) { printf "%s", buf; buf = ""; print; seen = 1 }
-    else if (seen) { buf = buf $0 "\n" }
-  }
+# perl 은 바이트 단위로 본다 — 🤖 도 UTF-8 바이트 그대로 비교된다.
+NOTES=$(tr -d '\r' | perl -0777 -pe '
+  s/<!--.*?-->//gs;
+  s/^[ \t]*🤖[ \t]*Generated with.*$//mg;
+  s/[ \t]+$//mg;
+  s/\n{3,}/\n\n/g;
+  s/\A\n+//;
+  s/\s+\z//;
 ')
 
-[ -n "$NOTES" ] || die "CHANGELOG.md 에 '## [$V] - YYYY-MM-DD' 섹션이 없거나 비었다"
+[ -n "$NOTES" ] || die "승격 PR 본문이 비었다 — 사용자 노트를 '- ' 목록으로 쓴다"
 printf '%s\n' "$NOTES" | grep -qE '^[[:space:]]*[-*] ' ||
-  die "CHANGELOG.md 의 [$V] 섹션에 목록 항목 (- ...) 이 하나도 없다"
+  die "승격 PR 본문에 목록 항목 (- ...) 이 하나도 없다"
 printf '%s\n' "$NOTES"
