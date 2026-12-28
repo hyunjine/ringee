@@ -8,12 +8,23 @@ import SwiftUI
 final class AlarmStore {
     enum StoreError: LocalizedError {
         case notAuthorized
+        /// 취소하지 못해 AlarmKit 에 아직 등록되어 있다.
+        case cancelFailed
 
         var errorDescription: String? {
             switch self {
             case .notAuthorized: "알람 권한이 없습니다. 설정에서 알람 권한을 허용해 주세요."
+            case .cancelFailed: "알람이 아직 등록되어 있어 울릴 수 있습니다. 목록에 남겨 두고 다시 시도합니다."
             }
         }
+    }
+
+    /// 취소하지 못해 다시 시도할 일. 취소되면 목록에 반영한다.
+    enum PendingCancellation: String, Codable {
+        /// 목록에서 지운다.
+        case delete
+        /// 꺼진 채로 목록에 남긴다.
+        case disable
     }
 
     private(set) var items: [AlarmItem] = []
@@ -25,36 +36,75 @@ final class AlarmStore {
     /// 출근 그룹(사무실 · 재택)의 요일. nil 이면 아직 정하지 않았고, 첫 출근 알람의 요일로 정한다.
     private(set) var commuteSchedule: CommuteSchedule?
 
-    private let manager = AlarmManager.shared
+    /// 화면에서 기다리지 않는 작업(앱을 켤 때의 등록 등) 중에 취소하지 못한 횟수. 늘어나면 목록 화면이 알린다.
+    private(set) var backgroundCancelFailures = 0
+
+    private let scheduler: any AlarmScheduling
     private let defaults: UserDefaults
     private let storageKey = "ringee.alarmItems"
     private let commuteScheduleKey = "ringee.commuteSchedule"
     private let quickAlarmsKey = "ringee.quickAlarms"
     private let quickAlarmSoundKey = "ringee.quickAlarmSound"
+    private let pendingCancellationsKey = "ringee.pendingCancellations"
 
     /// 저장된 알람 (AlarmKit 에 아직 남아 있는지와 상관없이)
     private var savedItems: [UUID: AlarmItem] = [:]
-    /// AlarmKit 에 등록 중인 알람. 등록이 끝나기 전에 온 알람 목록에 없더라도 울린 것으로 보지 않는다.
-    @ObservationIgnored private var registeringIDs: Set<UUID> = []
+    /// ID 마다 가장 최근의 등록 요청. 등록을 기다리는 사이 삭제 · 끄기(`revokeRegistration`)나 새 요청이 오면 값이 달라지고,
+    /// 그러면 등록이 끝나는 즉시 취소한다 (#72).
+    @ObservationIgnored private var registrationTokens: [UUID: UUID] = [:]
+    /// AlarmKit 의 응답을 기다리는 등록. 같은 ID 는 한 번에 하나씩만 등록한다.
+    @ObservationIgnored private var registrationTasks: [UUID: Task<Bool, any Error>] = [:]
+    /// 등록 중인 빠른 알람. 목록에는 아직 없지만, 등록 직후 앱이 꺼져도 남도록 저장은 먼저 한다.
+    @ObservationIgnored private var registeringQuickAlarms: [UUID: QuickAlarm] = [:]
+    /// 사운드를 바꾸려고 새 ID 로 등록 중인 빠른 알람. 목록의 기존 알람과 바꾸기 전까지 남은 알람으로 보지 않는다 (#73).
+    @ObservationIgnored private var replacementQuickIDs: Set<UUID> = []
+    /// `update` 가 새 ID 로 바꾸는 중인 알람 → 가장 최근의 새 ID. 그 사이 삭제하면 값이 없어진다.
+    @ObservationIgnored private var replacements: [UUID: UUID] = [:]
+    /// 취소하지 못해 다시 시도할 알람. 목록에는 켜진 채로 남아 있다.
+    @ObservationIgnored private var pendingCancellations: [UUID: PendingCancellation] = [:]
+    /// 울릴 시점 전에 AlarmKit 목록에서 사라져 지운 빠른 알람 · 꺼진 상태로 바꾼 "반복 안 함" 알람.
+    /// AlarmKit 이 불완전한 목록을 준 것이었다면 다시 보일 때 되돌린다.
+    @ObservationIgnored private var vanishedQuickAlarms: [UUID: QuickAlarm] = [:]
+    @ObservationIgnored private var vanishedOneTimeIDs: Set<UUID> = []
+    /// 이번 실행에서 이 저장소가 등록한 알람
+    @ObservationIgnored private var sessionIDs: Set<UUID> = []
+    /// 저장된 알람을 제대로 읽었는지. 읽지 못했으면 AlarmKit 의 모르는 알람이 남은 것인지 확신할 수 없다.
+    @ObservationIgnored private var isStorageTrusted = false
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private let retryDelays: [Duration]
+    /// 버튼(분)마다 마지막으로 받아들인 누른 시점
+    @ObservationIgnored private var lastQuickTaps: [Int: Date] = [:]
     /// 등록 중이거나, 등록했지만 아직 AlarmKit 알람 목록에서 본 적 없는 빠른 알람.
     /// 등록 전에 만들어진 목록이 늦게 도착해도 울린 것으로 보지 않는다.
     @ObservationIgnored private var unconfirmedQuickIDs: Set<UUID> = []
     @ObservationIgnored private var observationTasks: [Task<Void, Never>] = []
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        scheduler: (any AlarmScheduling)? = nil,
+        retryDelays: [Duration] = [.seconds(1), .seconds(5), .seconds(15), .seconds(60)]
+    ) {
+        let scheduler = scheduler ?? AlarmKitAlarmScheduler()
         self.defaults = defaults
-        self.authorizationState = manager.authorizationState
+        self.scheduler = scheduler
+        self.retryDelays = retryDelays
+        self.authorizationState = scheduler.authorizationState
         #if DEBUG
         if Self.usesSampleData {
             loadSampleData()
             return
         }
         #endif
+        isStorageTrusted = Self.isTrusted(
+            items: defaults.data(forKey: storageKey),
+            quickAlarms: defaults.data(forKey: quickAlarmsKey)
+        )
         loadSavedItems()
         loadCommuteSchedule()
         loadQuickAlarms()
         loadQuickAlarmSound()
-        if let alarms = try? manager.alarms {
+        loadPendingCancellations()
+        if let alarms = try? scheduler.registeredAlarms() {
             sync(with: alarms)
         } else {
             removeFinishedQuickAlarms(states: nil)
@@ -69,23 +119,32 @@ final class AlarmStore {
         if Self.usesSampleData { return }
         #endif
         guard observationTasks.isEmpty else { return }
+        cancelUnwantedAlarms()
         observationTasks.append(Task { [weak self] in
             // 예전 데이터에서 정한 출근 요일을 알람에 반영한 뒤, 빠진 알람을 다시 등록한다.
-            try? await self?.applyCommuteSchedule()
+            do { try await self?.applyCommuteSchedule() } catch { self?.reportBackgroundFailure(error) }
             await self?.restoreMissingAlarms()
         })
         observationTasks.append(Task { [weak self] in
-            guard let updates = self?.manager.alarmUpdates else { return }
+            guard let updates = self?.scheduler.alarmUpdates() else { return }
             for await alarms in updates {
                 self?.sync(with: alarms)
+                self?.cancelUnwantedAlarms()
             }
         })
         observationTasks.append(Task { [weak self] in
-            guard let updates = self?.manager.authorizationUpdates else { return }
+            guard let updates = self?.scheduler.authorizationUpdates() else { return }
             for await state in updates {
                 self?.authorizationState = state
             }
         })
+    }
+
+    /// 앱이 다시 앞으로 올 때 AlarmKit 과 맞추고, 취소하지 못한 알람 · 남은 알람을 다시 취소한다.
+    func refresh() {
+        guard !observationTasks.isEmpty, let alarms = try? scheduler.registeredAlarms() else { return }
+        sync(with: alarms)
+        cancelUnwantedAlarms()
     }
 
     // MARK: - Commute schedule
@@ -126,6 +185,7 @@ final class AlarmStore {
     /// 기존 알람을 `updated` 의 설정으로 바꾼다.
     /// 새 ID 로 먼저 등록한 뒤 기존 알람을 취소하므로, 등록에 실패하면 기존 알람이 그대로 남는다.
     /// 꺼진 알람은 AlarmKit 에 등록하지 않고 같은 ID 로 값만 바꿔 저장한다 (꺼진 상태 유지).
+    /// 등록을 기다리는 사이 기존 알람을 삭제하거나 끄면 새 알람도 삭제하거나 끈다.
     func update(_ item: AlarmItem, with updated: AlarmItem) async throws {
         let updated = applyingCommuteWeekdays(to: updated)
         guard item.isEnabled else {
@@ -142,6 +202,7 @@ final class AlarmStore {
                 group: updated.group
             )
             if disabled.label.isEmpty { disabled.label = "알람" }
+            vanishedOneTimeIDs.remove(item.id)
             savedItems[item.id] = disabled
             refreshItems()
             persist()
@@ -160,27 +221,51 @@ final class AlarmStore {
                 group: updated.group
             )
         }
-        try await register(replacement)
-        delete(item)
+        replacements[item.id] = replacement.id
+        do {
+            try await register(replacement)
+        } catch StoreError.cancelFailed {
+            // 등록 중에 새 알람을 지웠지만 취소하지 못했다. 다시 시도하도록 남아 있으니, 기존 알람만 마저 지우고 알린다.
+            if replacements[item.id] == replacement.id { try delete(item) }
+            throw StoreError.cancelFailed
+        } catch {
+            if replacements[item.id] == replacement.id { replacements[item.id] = nil }
+            throw error
+        }
+        guard replacements[item.id] == replacement.id else {
+            // 그 사이 기존 알람을 삭제했거나 더 새로운 값으로 바꿨다.
+            if savedItems[replacement.id] != nil { try delete(replacement) }
+            return
+        }
+        let turnedOff = savedItems[item.id]?.isEnabled == false
+        try delete(item)
+        if turnedOff { try await setEnabled(replacement, false) }
     }
 
     /// 알람을 켜거나 끈다. 끄면 AlarmKit 알람만 취소하고 목록에는 남기며, 켜면 같은 ID 로 다시 등록한다.
+    /// 끄지 못하면 켜진 상태로 두고 나중에 다시 시도하며, `StoreError.cancelFailed` 를 던진다.
     func setEnabled(_ item: AlarmItem, _ enabled: Bool) async throws {
         guard var stored = savedItems[item.id], stored.isEnabled != enabled else { return }
         stored.isEnabled = enabled
         if enabled {
             try await register(stored)
         } else {
-            try? manager.cancel(id: stored.id)
+            revokeRegistration(stored.id)
+            guard cancelAndConfirm(stored.id) else { throw keepForRetry(stored.id, .disable) }
+            setPendingCancellation(nil, for: stored.id)
             savedItems[stored.id] = stored
             refreshItems()
             persist()
         }
     }
 
-    /// 사용자가 명시적으로 삭제할 때만 알람을 목록 · AlarmKit 에서 지운다.
-    func delete(_ item: AlarmItem) {
-        try? manager.cancel(id: item.id)
+    /// 사용자가 명시적으로 삭제할 때만 알람을 목록 · AlarmKit 에서 지운다. 울리는 중이면 소리도 끈다.
+    /// AlarmKit 에서 취소하지 못하면 목록에 남겨 나중에 다시 시도하고, `StoreError.cancelFailed` 를 던진다.
+    func delete(_ item: AlarmItem) throws {
+        revokeRegistration(item.id)
+        replacements[item.id] = nil
+        guard cancelAndConfirm(item.id) else { throw keepForRetry(item.id, .delete) }
+        setPendingCancellation(nil, for: item.id)
         savedItems[item.id] = nil
         refreshItems()
         persist()
@@ -202,14 +287,17 @@ final class AlarmStore {
         #if DEBUG
         if Self.usesSampleData { return }
         #endif
-        guard manager.authorizationState == .authorized else { return }
-        let liveIDs = Set(((try? manager.alarms) ?? []).map(\.id))
-        for item in affected where liveIDs.contains(item.id) {
-            guard let updated = savedItems[item.id] else { continue }
-            try? manager.cancel(id: updated.id)
-            registeringIDs.insert(updated.id)
-            _ = try? await AlarmManager.shared.schedule(id: updated.id, configuration: Self.configuration(for: updated))
-            registeringIDs.remove(updated.id)
+        guard scheduler.authorizationState == .authorized else { return }
+        for id in affected.map(\.id) {
+            // 앞의 알람을 등록하는 사이 삭제 · 끄기가 있었을 수 있으니 매번 다시 확인한다.
+            guard let item = savedItems[id], rings(item), pendingCancellations[id] == nil,
+                  registeringIDs.contains(id) || isRegistered(id)
+            else { continue }
+            do {
+                try await schedule(item, token: beginRegistration(id))
+            } catch {
+                reportBackgroundFailure(error)
+            }
         }
     }
 
@@ -217,8 +305,11 @@ final class AlarmStore {
 
     /// `date` (버튼을 누른 순간) 에서 정확히 `minutes` 분 뒤 한 번 울리는 알람을 등록한다.
     /// AlarmKit 등록에 실패하면 목록에 넣지 않고 에러를 던진다.
+    /// 같은 버튼을 1초 안에 다시 누른 것이면 등록하지 않고 nil 을 돌려준다.
     @discardableResult
-    func addQuickAlarm(minutes: Int, at date: Date = .now) async throws -> QuickAlarm {
+    func addQuickAlarm(minutes: Int, at date: Date = .now) async throws -> QuickAlarm? {
+        guard !QuickAlarm.isRepeatedTap(at: date, last: lastQuickTaps[minutes]) else { return nil }
+        lastQuickTaps[minutes] = date
         let alarm = QuickAlarm(minutes: minutes, after: date, sound: quickAlarmSound)
         #if DEBUG
         if Self.usesSampleData {
@@ -226,28 +317,45 @@ final class AlarmStore {
             return alarm
         }
         #endif
-        try await ensureAuthorized()
-        unconfirmedQuickIDs.insert(alarm.id)
+        let token = beginRegistration(alarm.id)
         do {
-            _ = try await AlarmManager.shared.schedule(id: alarm.id, configuration: Self.configuration(for: alarm))
+            try await ensureAuthorized()
+            // 등록과 저장 사이에 앱이 꺼져도 목록에 보이도록 먼저 저장한다. 등록되지 않았다면 다음 실행 때 지워진다.
+            registeringQuickAlarms[alarm.id] = alarm
+            persistQuickAlarms()
+            unconfirmedQuickIDs.insert(alarm.id)
+            _ = try await runRegistration(alarm.id, token: token) {
+                Self.configuration(for: alarm)
+            } onCancelFailure: { [self] in
+                quickAlarms = QuickAlarm.sorted(quickAlarms + [alarm])
+                setPendingCancellation(.delete, for: alarm.id)
+            }
         } catch {
+            endRegistration(alarm.id, token: token)
+            registeringQuickAlarms[alarm.id] = nil
             unconfirmedQuickIDs.remove(alarm.id)
+            persistQuickAlarms()
+            // 등록하지 못했으니 바로 다시 눌러도 받는다.
+            if lastQuickTaps[minutes] == date { lastQuickTaps[minutes] = nil }
             throw error
         }
+        registeringQuickAlarms[alarm.id] = nil
         quickAlarms = QuickAlarm.sorted(quickAlarms + [alarm])
         persistQuickAlarms()
         return alarm
     }
 
     /// 빠른 알람을 AlarmKit 에서 취소하고 목록에서 지운다 (토글 끄기 · 밀어서 삭제).
-    func deleteQuickAlarm(_ alarm: QuickAlarm) {
+    /// 취소하지 못하면 목록에 남겨 나중에 다시 시도하고, `StoreError.cancelFailed` 를 던진다.
+    func deleteQuickAlarm(_ alarm: QuickAlarm) throws {
         #if DEBUG
         if Self.usesSampleData {
             quickAlarms.removeAll { $0.id == alarm.id }
             return
         }
         #endif
-        try? manager.cancel(id: alarm.id)
+        guard cancelAndConfirm(alarm.id) else { throw keepForRetry(alarm.id, .delete) }
+        setPendingCancellation(nil, for: alarm.id)
         removeQuickAlarms([alarm.id])
     }
 
@@ -283,33 +391,272 @@ final class AlarmStore {
         if Self.usesSampleData { return }
         #endif
         persistQuickAlarms()
-        guard manager.authorizationState == .authorized else { return }
+        guard scheduler.authorizationState == .authorized else { return }
         for alarm in affected where canReschedule(alarm) {
-            let updated = QuickAlarm(fireDate: alarm.fireDate, sound: replacement)
-            unconfirmedQuickIDs.insert(updated.id)
-            do {
-                _ = try await AlarmManager.shared.schedule(id: updated.id, configuration: Self.configuration(for: updated))
-            } catch {
-                unconfirmedQuickIDs.remove(updated.id)
-                continue
-            }
-            // 등록하는 동안 지웠거나 울리기 시작했으면 새로 등록한 쪽을 취소한다.
-            guard canReschedule(alarm), let index = quickAlarms.firstIndex(where: { $0.id == alarm.id }) else {
-                try? manager.cancel(id: updated.id)
-                unconfirmedQuickIDs.remove(updated.id)
-                continue
-            }
-            quickAlarms[index] = updated
-            unconfirmedQuickIDs.remove(alarm.id)
-            persistQuickAlarms()
-            try? manager.cancel(id: alarm.id)
+            await reschedule(alarm, as: QuickAlarm(fireDate: alarm.fireDate, sound: replacement))
         }
     }
 
-    /// 아직 울릴 시점 전이고 AlarmKit 에서 기다리는 중인지
+    /// `alarm` 을 `updated` (새 ID, 같은 시점) 로 바꿔 등록한다. 취소하지 못한 쪽은 다시 시도하고 알린다 (#72).
+    private func reschedule(_ alarm: QuickAlarm, as updated: QuickAlarm) async {
+        // 저장은 하지 않는다. 그 사이 앱이 꺼지면 다음 실행 때 새 알람만 남은 알람으로 취소되고 기존 알람이 울린다.
+        replacementQuickIDs.insert(updated.id)
+        unconfirmedQuickIDs.insert(updated.id)
+        defer { replacementQuickIDs.remove(updated.id) }
+        let token = beginRegistration(updated.id)
+        do {
+            _ = try await runRegistration(updated.id, token: token) {
+                Self.configuration(for: updated)
+            } onCancelFailure: {}
+        } catch {
+            unconfirmedQuickIDs.remove(updated.id)
+            return // 기존 알람이 그대로 울린다.
+        }
+        // 등록하는 동안 지웠거나 울리기 시작했으면 새로 등록한 쪽을 취소한다.
+        guard canReschedule(alarm), let index = quickAlarms.firstIndex(where: { $0.id == alarm.id }) else {
+            if cancelAndConfirm(updated.id) {
+                unconfirmedQuickIDs.remove(updated.id)
+            } else {
+                quickAlarms = QuickAlarm.sorted(quickAlarms + [updated])
+                persistQuickAlarms()
+                reportBackgroundFailure(keepForRetry(updated.id, .delete))
+            }
+            return
+        }
+        quickAlarms[index] = updated
+        unconfirmedQuickIDs.remove(alarm.id)
+        persistQuickAlarms()
+        if !cancelAndConfirm(alarm.id) { reportBackgroundFailure(keepForRetry(alarm.id, .delete)) }
+    }
+
+    /// 아직 울릴 시점 전이고 AlarmKit 에서 기다리는 중인지. 삭제하려던 알람은 다시 등록하지 않는다.
     private func canReschedule(_ alarm: QuickAlarm) -> Bool {
-        guard alarm.fireDate > .now, let alarms = try? manager.alarms else { return false }
+        guard alarm.fireDate > .now, pendingCancellations[alarm.id] == nil,
+              let alarms = try? scheduler.registeredAlarms()
+        else { return false }
         return alarms.contains { $0.id == alarm.id && $0.state == .scheduled }
+    }
+
+    // MARK: - 등록 (#72)
+
+    /// 등록을 요청했거나 AlarmKit 의 응답을 기다리는 알람. AlarmKit 목록에 없어도 울린 것으로 보지 않고, 남은 알람으로 취소하지도 않는다.
+    private var registeringIDs: Set<UUID> {
+        Set(registrationTokens.keys).union(registrationTasks.keys)
+    }
+
+    /// 등록을 시작한다. 같은 ID 의 앞선 등록은 무효가 된다.
+    private func beginRegistration(_ id: UUID) -> UUID {
+        let token = UUID()
+        registrationTokens[id] = token
+        vanishedOneTimeIDs.remove(id)
+        setPendingCancellation(nil, for: id)
+        return token
+    }
+
+    private func endRegistration(_ id: UUID, token: UUID) {
+        if registrationTokens[id] == token { registrationTokens[id] = nil }
+    }
+
+    /// 삭제하거나 껐다. 등록을 기다리는 중이면 끝나는 즉시 취소된다.
+    private func revokeRegistration(_ id: UUID) {
+        registrationTokens[id] = nil
+        vanishedOneTimeIDs.remove(id)
+    }
+
+    /// AlarmKit 에 등록한다. 등록이 끝났을 때 `token` 이 더 이상 유효하지 않으면(삭제 · 끄기 · 새 요청) 바로 취소하고 false 를 돌려준다.
+    /// 그 취소에 실패하면 `onCancelFailure` 로 다시 보이게 하고 `StoreError.cancelFailed` 를 던진다.
+    private func runRegistration(
+        _ id: UUID,
+        token: UUID,
+        configuration: @escaping @Sendable () -> AlarmManager.AlarmConfiguration<RingeeAlarmMetadata>,
+        onCancelFailure: @escaping () -> Void
+    ) async throws -> Bool {
+        while let running = registrationTasks[id] { _ = await running.result }
+        guard registrationTokens[id] == token else { return false }
+        let task = Task { [self] in
+            // 기다리던 쪽이 깨어나기 전에 정리되도록 작업 안에서 끝낸다.
+            defer {
+                registrationTasks[id] = nil
+                endRegistration(id, token: token)
+            }
+            // AlarmKit 은 이미 등록된 ID 를 거절하므로 먼저 취소한다. 취소하지 못해도 등록돼 있으니 울린다.
+            if isRegistered(id), !cancelAndConfirm(id) { return true }
+            var failure: (any Error)?
+            sessionIDs.insert(id)
+            do {
+                try await scheduler.schedule(id: id, configuration: configuration())
+            } catch {
+                failure = error
+            }
+            if registrationTokens[id] == token {
+                if let failure, !isRegistered(id) { throw failure }
+                return true
+            }
+            if failure != nil, !isRegistered(id) { return false }
+            // 새 요청이 기다리고 있으면(껐다가 바로 다시 켬) 그쪽이 다시 취소하고 등록한다.
+            if !cancelAndConfirm(id), registrationTokens[id] == nil {
+                onCancelFailure()
+                scheduleRetry()
+                throw StoreError.cancelFailed
+            }
+            return false
+        }
+        registrationTasks[id] = task
+        return try await task.value
+    }
+
+    /// 저장된 알람을 AlarmKit 에 등록한다.
+    private func schedule(_ item: AlarmItem, token: UUID) async throws {
+        _ = try await runRegistration(item.id, token: token) {
+            Self.configuration(for: item)
+        } onCancelFailure: { [self] in
+            if savedItems[item.id] == nil {
+                savedItems[item.id] = item
+                setPendingCancellation(.delete, for: item.id)
+            } else if savedItems[item.id]?.isEnabled == false {
+                savedItems[item.id]?.isEnabled = true
+                setPendingCancellation(.disable, for: item.id)
+            }
+            refreshItems()
+            persist()
+        }
+    }
+
+    // MARK: - 취소 (#72)
+
+    /// AlarmKit 에 등록돼 있는지. 목록을 읽을 수 없으면 false.
+    private func isRegistered(_ id: UUID) -> Bool {
+        ((try? scheduler.registeredAlarms()) ?? []).contains { $0.id == id }
+    }
+
+    /// AlarmKit 에서 취소하고 정말 사라졌는지 확인한다. 울리는 중이면 소리부터 끈다.
+    /// 처음부터 등록돼 있지 않았다면 성공이다.
+    private func cancelAndConfirm(_ id: UUID) -> Bool {
+        let before = try? scheduler.registeredAlarms().first { $0.id == id }
+        if before?.state == .alerting { try? scheduler.stop(id: id) }
+        var isCancelled = false
+        do {
+            try scheduler.cancel(id: id)
+            isCancelled = true
+        } catch {
+            // 등록되지 않은 알람을 취소해도 에러가 나므로 아래에서 목록으로 판단한다.
+        }
+        // 권한이 없으면 울리지 않는다. 다시 허용됐을 때 남아 있으면 `cancelUnwantedAlarms` 가 취소한다.
+        guard scheduler.authorizationState == .authorized else { return true }
+        guard let alarms = try? scheduler.registeredAlarms() else { return isCancelled }
+        return !alarms.contains { $0.id == id }
+    }
+
+    /// 취소하지 못한 알람을 목록에 남기고 다시 시도하게 한다. 던질 에러를 돌려준다.
+    private func keepForRetry(_ id: UUID, _ kind: PendingCancellation) -> StoreError {
+        setPendingCancellation(kind, for: id)
+        scheduleRetry()
+        return .cancelFailed
+    }
+
+    private func setPendingCancellation(_ kind: PendingCancellation?, for id: UUID) {
+        guard pendingCancellations[id] != kind else { return }
+        pendingCancellations[id] = kind
+        defaults.set(try? JSONEncoder().encode(pendingCancellations), forKey: pendingCancellationsKey)
+    }
+
+    /// 취소하지 못했던 알람과, AlarmKit 에만 남아 있는 알람을 취소한다. 실패하면 나중에 다시 시도한다.
+    /// 늦게 도착한 목록이 아니라 지금 AlarmKit 에서 읽은 목록으로만 판단한다.
+    /// - Returns: 더 취소할 알람이 남지 않았는지
+    @discardableResult
+    private func cancelUnwantedAlarms() -> Bool {
+        guard scheduler.authorizationState == .authorized,
+              let alarms = try? scheduler.registeredAlarms()
+        else { return pendingCancellations.isEmpty }
+        var isDone = true
+        for (id, kind) in pendingCancellations {
+            guard cancelAndConfirm(id) else {
+                isDone = false
+                continue
+            }
+            setPendingCancellation(nil, for: id)
+            switch kind {
+            case .delete:
+                savedItems[id] = nil
+                if quickAlarms.contains(where: { $0.id == id }) { removeQuickAlarms([id]) }
+            case .disable:
+                savedItems[id]?.isEnabled = false
+            }
+            refreshItems()
+            persist()
+        }
+        let orphans = Self.orphanedAlarmIDs(
+            in: alarms,
+            // 취소를 다시 시도하는 알람은 위에서 처리했다.
+            wantedIDs: Set(savedItems.values.filter(rings).map(\.id))
+                .union(quickAlarms.map(\.id))
+                // 등록은 끝났지만 아직 목록에 넣기 전인 빠른 알람
+                .union(registeringQuickAlarms.keys)
+                .union(replacementQuickIDs)
+                .union(pendingCancellations.keys),
+            registeringIDs: registeringIDs,
+            ownedIDs: isStorageTrusted ? nil : sessionIDs,
+            now: .now
+        )
+        for id in orphans where !cancelAndConfirm(id) { isDone = false }
+        if !isDone { scheduleRetry() }
+        return isDone
+    }
+
+    /// AlarmKit 에 남아 있지만 울리면 안 되는 알람(지웠거나 꺼 둔 알람)의 ID.
+    /// 조금이라도 불확실하면 넣지 않는다:
+    /// - 요리 타이머. ID 를 몰라도(등록 중이거나 저장소를 아직 안 읽었어도) 울릴 시각이 없는 것으로 구분한다.
+    /// - 등록 중인 알람 (`registeringIDs`)
+    /// - 울리는 중 · 다시 알림을 기다리는 중 · 일시정지. 빠른 알람은 울리기 시작하면 목록에서 빠지지만 계속 울려야 한다.
+    /// - 울릴 시점이 이미 된 알람. AlarmKit 이 아직 울림 상태로 바꾸지 않았을 수 있다 (시뮬레이터에서 보통 약 10ms, 그때 다른 알람을 등록하면 약 2초).
+    /// - `ownedIDs` 를 넘겼으면 그 밖의 알람 (저장된 알람을 읽지 못해 우리가 등록한 것만 확신할 수 있을 때)
+    nonisolated static func orphanedAlarmIDs(
+        in alarms: some Sequence<RegisteredAlarm>,
+        wantedIDs: Set<UUID>,
+        registeringIDs: Set<UUID>,
+        ownedIDs: Set<UUID>?,
+        now: Date
+    ) -> Set<UUID> {
+        Set(alarms.filter { alarm in
+            guard alarm.state == .scheduled,
+                  !wantedIDs.contains(alarm.id),
+                  !registeringIDs.contains(alarm.id),
+                  ownedIDs?.contains(alarm.id) ?? true
+            else { return false }
+            return switch alarm.schedule {
+            case .timer: false
+            case .fixed(let date): date > now
+            case .repeating: true
+            }
+        }.map(\.id))
+    }
+
+    /// 저장된 알람을 믿을 수 있는지. 알람을 하나라도 추가한 적이 있으면 둘 중 하나는 있다.
+    /// 둘 다 없으면 새로 설치했거나 (기기를 켠 뒤 잠금을 풀기 전처럼) 저장소를 읽을 수 없는 것이고,
+    /// 해석하지 못하는 값이 있으면 거기 있던 알람을 남은 알람으로 착각할 수 있다.
+    nonisolated static func isTrusted(items: Data?, quickAlarms: Data?) -> Bool {
+        guard items != nil || quickAlarms != nil else { return false }
+        if let items, (try? JSONDecoder().decode([AlarmItem].self, from: items)) == nil { return false }
+        if let quickAlarms, (try? JSONDecoder().decode([QuickAlarm].self, from: quickAlarms)) == nil { return false }
+        return true
+    }
+
+    /// 간격을 늘려 가며 다시 취소한다. 모두 실패하면 다음 알람 변경 · 앱을 다시 열 때 시도한다.
+    private func scheduleRetry() {
+        guard retryTask == nil else { return }
+        retryTask = Task { [weak self, retryDelays] in
+            for delay in retryDelays {
+                try? await Task.sleep(for: delay)
+                guard let self else { return }
+                if cancelUnwantedAlarms() { break }
+            }
+            self?.retryTask = nil
+        }
+    }
+
+    /// 화면에서 기다리지 않는 작업의 오류. 취소하지 못한 것만 알린다.
+    private func reportBackgroundFailure(_ error: any Error) {
+        if case StoreError.cancelFailed = error { backgroundCancelFailures += 1 }
     }
 
     // MARK: - Private
@@ -332,19 +679,28 @@ final class AlarmStore {
     /// - 요일이 없는 하위 그룹: AlarmKit 에서만 취소 (목록 · 켜짐 상태 유지)
     /// - 요일이 바뀐 알람: `update` 로 새 요일을 저장하고, 켜져 있으면 다시 등록
     /// - 요일은 같지만 켜져 있는데 AlarmKit 에 없는 알람(울리지 않던 그룹이 다시 요일을 받은 경우): 다시 등록
+    ///
+    /// 앞의 알람을 등록하는 사이 삭제 · 끄기가 있었을 수 있으니 알람마다 저장된 값을 다시 읽는다.
     private func applyCommuteSchedule() async throws {
-        let liveIDs = Set(((try? manager.alarms) ?? []).map(\.id))
         var firstError: (any Error)?
-        for item in savedItems.values where item.group.isCommute {
+        for id in Array(savedItems.keys) {
+            guard let item = savedItems[id], item.group.isCommute, replacements[id] == nil else { continue }
             let days = commuteWeekdays(for: item.group)
             do {
                 if days.isEmpty {
-                    if liveIDs.contains(item.id) { try? manager.cancel(id: item.id) }
+                    revokeRegistration(id)
+                    if !cancelAndConfirm(id) {
+                        // 켜진 채로 두어도 `rings` 가 false 라 `cancelUnwantedAlarms` 가 다시 취소한다.
+                        scheduleRetry()
+                        throw StoreError.cancelFailed
+                    }
+                } else if pendingCancellations[id] != nil {
+                    continue // 삭제하거나 끄려던 알람을 새로 등록하지 않는다.
                 } else if item.weekdays != days {
                     var rescheduled = item
                     rescheduled.weekdays = days
                     try await update(item, with: rescheduled)
-                } else if item.isEnabled, !liveIDs.contains(item.id) {
+                } else if item.isEnabled, !registeringIDs.contains(id), !isRegistered(id) {
                     try await register(item)
                 }
             } catch {
@@ -359,40 +715,60 @@ final class AlarmStore {
     /// 사용자가 꺼 둔 알람 · 요일이 없는 출근 하위 그룹의 알람 · "반복 안 함" 알람은 등록하지 않는다
     /// (울린 "반복 안 함" 알람은 `sync` 에서 꺼진다).
     private func restoreMissingAlarms() async {
-        guard manager.authorizationState == .authorized else { return }
-        let liveIDs = Set(((try? manager.alarms) ?? []).map(\.id))
-        for item in savedItems.values where rings(item) && !item.isOneTime && !liveIDs.contains(item.id) {
-            _ = try? await AlarmManager.shared.schedule(id: item.id, configuration: Self.configuration(for: item))
+        guard scheduler.authorizationState == .authorized else { return }
+        for id in Array(savedItems.keys) {
+            // 앞의 알람을 등록하는 사이 삭제 · 끄기가 있었을 수 있으니 매번 다시 확인한다.
+            guard let item = savedItems[id], rings(item), !item.isOneTime,
+                  pendingCancellations[id] == nil, !registeringIDs.contains(id), !isRegistered(id)
+            else { continue }
+            do {
+                try await schedule(item, token: beginRegistration(id))
+            } catch {
+                reportBackgroundFailure(error)
+            }
         }
     }
 
     /// AlarmKit 에 등록하고 로컬 목록에 저장한다. 반복 요일이 있으면 매주 반복, "반복 안 함" 이면 다음에 오는 그 시각에 한 번.
     /// 등록에 실패하면 저장소를 등록 전 상태로 되돌린다 (꺼 둔 알람을 켜다 실패하면 꺼진 상태로 남는다).
     /// 요일이 없는 출근 하위 그룹의 알람은 AlarmKit 에 등록하지 않고 목록에만 저장한다.
+    /// 등록을 기다리는 사이 삭제하거나 끄면 그 결과를 그대로 둔다 (되돌리지 않는다).
     private func register(_ item: AlarmItem) async throws {
         var item = item
         if item.label.isEmpty { item.label = "알람" }
 
         if isSilenced(item) {
-            try? manager.cancel(id: item.id)
+            revokeRegistration(item.id)
             savedItems[item.id] = item
             refreshItems()
             persist()
+            if !cancelAndConfirm(item.id) {
+                scheduleRetry()
+                throw StoreError.cancelFailed
+            }
             return
         }
 
-        try await ensureAuthorized()
+        let token = beginRegistration(item.id)
+        do {
+            try await ensureAuthorized()
+        } catch {
+            endRegistration(item.id, token: token)
+            throw error
+        }
+        guard registrationTokens[item.id] == token else { return }
 
         let previous = savedItems[item.id]
         savedItems[item.id] = item
         persist()
-        registeringIDs.insert(item.id)
-        defer { registeringIDs.remove(item.id) }
         do {
-            _ = try await AlarmManager.shared.schedule(id: item.id, configuration: Self.configuration(for: item))
+            try await schedule(item, token: token)
             refreshItems()
+        } catch StoreError.cancelFailed {
+            throw StoreError.cancelFailed
         } catch {
             savedItems[item.id] = previous
+            refreshItems()
             persist()
             throw error
         }
@@ -447,11 +823,11 @@ final class AlarmStore {
     }
 
     private func ensureAuthorized() async throws {
-        switch manager.authorizationState {
+        switch scheduler.authorizationState {
         case .authorized:
             authorizationState = .authorized
         case .notDetermined:
-            let state = try await AlarmManager.shared.requestAuthorization()
+            let state = try await scheduler.requestAuthorization()
             authorizationState = state
             guard state == .authorized else { throw StoreError.notAuthorized }
         case .denied:
@@ -490,12 +866,16 @@ final class AlarmStore {
     /// AlarmKit 목록에는 요리 타이머 실행(`CookingTimerStore.runs`)도 섞여 있으므로, 저장된 알람 ID 만 다룬다.
     /// 켜져 있던 "반복 안 함" 알람이 AlarmKit 에서 사라졌으면 울린 것으로 보고 꺼진 상태로 바꾼다.
     /// 빠른 알람만 예외로, 울리기 시작하면 목록에서 지운다.
-    private func sync(with alarms: [Alarm]) {
-        let isAuthorized = manager.authorizationState == .authorized
+    ///
+    /// 받은 목록은 예전 것일 수 있어, 지금 AlarmKit 에서 다시 읽은 목록에도 없을 때만 사라진 것으로 본다 (#72).
+    private func sync(with snapshot: [RegisteredAlarm]) {
+        let current = scheduler.authorizationState == .authorized ? try? scheduler.registeredAlarms() : nil
+        let alarms = snapshot + (current ?? [])
+        if let current { restoreVanishedAlarms(in: current) }
         removeFinishedQuickAlarms(
-            states: isAuthorized ? Dictionary(alarms.map { ($0.id, $0.state) }) { $1 } : nil
+            states: current == nil ? nil : Dictionary(alarms.map { ($0.id, $0.state) }) { $1 }
         )
-        if isAuthorized {
+        if current != nil {
             let fired = Self.firedOneTimeIDs(
                 in: savedItems.values,
                 liveIDs: Set(alarms.map(\.id)).union(registeringIDs)
@@ -503,9 +883,24 @@ final class AlarmStore {
             for id in fired {
                 savedItems[id]?.isEnabled = false
             }
+            vanishedOneTimeIDs.formUnion(fired)
             if !fired.isEmpty { persist() }
         }
         refreshItems()
+    }
+
+    /// 사라진 줄 알고 지우거나 꺼 둔 알람이 AlarmKit 에 아직 예약돼 있으면 목록에 되돌린다.
+    private func restoreVanishedAlarms(in alarms: [RegisteredAlarm]) {
+        for alarm in alarms where alarm.state == .scheduled {
+            if let quickAlarm = vanishedQuickAlarms.removeValue(forKey: alarm.id) {
+                quickAlarms = QuickAlarm.sorted(quickAlarms + [quickAlarm])
+                persistQuickAlarms()
+            }
+            if vanishedOneTimeIDs.remove(alarm.id) != nil {
+                savedItems[alarm.id]?.isEnabled = true
+                persist()
+            }
+        }
     }
 
     /// 켜져 있지만 AlarmKit 에 없는 "반복 안 함" 알람(= 이미 울린 알람)의 ID.
@@ -515,6 +910,7 @@ final class AlarmStore {
     }
 
     /// 울리는 중이거나 이미 끝난 빠른 알람의 ID.
+    /// - 아직 예약된 상태(`scheduled`)면 끝나지 않았다. 울릴 시점 직후에는 AlarmKit 이 울림 상태로 바꾸기 전일 수 있다.
     /// - 울릴 시점이 지났으면 끝난 것이다 (앱이 꺼져 있는 동안 울린 경우 포함).
     /// - 울리는 중(`alerting`)이거나 AlarmKit 에서 사라졌으면 끝난 것이다.
     ///   단, `unconfirmedIDs` (등록 중이거나 등록 직후라 아직 목록에서 본 적 없는 알람) 는 없어도 끝난 것으로 보지 않는다.
@@ -527,6 +923,7 @@ final class AlarmStore {
         now: Date
     ) -> Set<UUID> {
         Set(alarms.filter { alarm in
+            if states?[alarm.id] == .scheduled { return false }
             if alarm.fireDate <= now { return true }
             guard let states else { return false }
             guard let state = states[alarm.id] else { return !unconfirmedIDs.contains(alarm.id) }
@@ -543,6 +940,9 @@ final class AlarmStore {
             unconfirmedIDs: unconfirmedQuickIDs,
             now: .now
         )
+        for alarm in quickAlarms where finished.contains(alarm.id) && alarm.fireDate > .now && states?[alarm.id] == nil {
+            vanishedQuickAlarms[alarm.id] = alarm
+        }
         if !finished.isEmpty { removeQuickAlarms(finished) }
     }
 
@@ -560,8 +960,15 @@ final class AlarmStore {
     }
 
     private func persistQuickAlarms() {
-        let data = try? JSONEncoder().encode(quickAlarms)
+        let data = try? JSONEncoder().encode(quickAlarms + registeringQuickAlarms.values)
         defaults.set(data, forKey: quickAlarmsKey)
+    }
+
+    private func loadPendingCancellations() {
+        guard let data = defaults.data(forKey: pendingCancellationsKey),
+              let decoded = try? JSONDecoder().decode([UUID: PendingCancellation].self, from: data)
+        else { return }
+        pendingCancellations = decoded
     }
 
     private func refreshItems() {
