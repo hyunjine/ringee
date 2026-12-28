@@ -278,8 +278,8 @@ private struct AlarmRow<Subtitle: View>: View {
     }
 }
 
-/// 빠른 알람 버튼 줄 (5분 · 10분 · 20분 · 30분 · 1시간). 시스템 Small 버튼(높이 28pt)을 8pt 간격으로 왼쪽부터 둔다.
-/// 위 8pt (제목과의 간격) · 아래 8pt 까지 터치 영역으로 써서 44pt 를 만들고, 2pt 를 더해 카드와 10pt 를 띄운다.
+/// 빠른 알람 버튼 줄 (5분 · 10분 · 20분 · 30분 · 1시간). 시스템 Medium 버튼(높이 34pt)을 8pt 간격으로 왼쪽부터 둔다.
+/// 위 8pt (제목과의 간격) · 아래 8pt 까지 터치 영역으로 써서 44pt 를 넘기고, 2pt 를 더해 카드와 10pt 를 띄운다.
 /// 글자를 크게 써서 한 줄에 안 들어가면 가로로 스크롤한다.
 private struct QuickAlarmButtons: View {
     let onTap: (Int) -> Void
@@ -300,7 +300,7 @@ private struct QuickAlarmButtons: View {
                 let duration = QuickAlarm.durationText(minutes: minutes)
                 Button(duration) { onTap(minutes) }
                     .buttonStyle(.glassProminent)
-                    .controlSize(.small)
+                    .controlSize(.regular)
                     .fixedSize()
                     .accessibilityLabel("\(duration) 뒤 알람 추가")
                     .padding(.vertical, 8)
