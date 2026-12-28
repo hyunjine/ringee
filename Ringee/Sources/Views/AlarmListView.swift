@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 등록된 알람 목록. 출근(사무실 · 재택) → 일반 그룹 → 빠른 알람 순서로 보여 준다.
 /// 오른쪽 위 + 메뉴에서 그룹을 골라 새 알람을 추가하고, 행을 누르면 편집한다.
-/// 빠른 알람은 섹션의 버튼을 누르면 바로 등록되고 편집은 없다. (#67)
+/// 빠른 알람은 섹션의 버튼을 누르면 바로 등록되고 편집은 없다. (#67) 제목 줄 오른쪽에서 사운드를 고른다. (#73)
 struct AlarmListView: View {
     /// + 메뉴에서 고른 그룹으로 여는 추가 시트
     private struct AddRoute: Identifiable {
@@ -12,9 +12,11 @@ struct AlarmListView: View {
     }
 
     @Environment(AlarmStore.self) private var store
+    @Environment(CustomSoundStore.self) private var customSounds
     @Environment(\.openURL) private var openURL
     @State private var addRoute: AddRoute?
     @State private var editingItem: AlarmItem?
+    @State private var isPickingQuickSound = false
     @State private var errorTitle = ""
     @State private var errorMessage: String?
 
@@ -39,6 +41,9 @@ struct AlarmListView: View {
             }
             .sheet(item: $editingItem) { item in
                 AlarmEditView(editing: item, commuteSchedule: store.commuteSchedule)
+            }
+            .sheet(isPresented: $isPickingQuickSound) {
+                QuickAlarmSoundView(sound: store.quickAlarmSound)
             }
             .alert(
                 errorTitle,
@@ -156,11 +161,15 @@ struct AlarmListView: View {
             }
         } header: {
             VStack(alignment: .leading, spacing: 0) {
-                GroupTitle(title: QuickAlarm.title)
+                QuickAlarmTitleRow(soundName: customSounds.title(for: store.quickAlarmSound)) {
+                    isPickingQuickSound = true
+                }
                 QuickAlarmButtons(onTap: addQuickAlarm)
             }
             .sectionHeaderStyle()
         }
+        // 섹션 간격 21pt 는 위아래 섹션이 반씩 나눠 갖는다. 제목 줄 위의 터치 영역만큼 이 섹션 몫을 줄여 보이는 간격은 그대로 둔다.
+        .listSectionMargins(.top, 10.5 - QuickAlarmTitleRow.topTouchInset)
     }
 
     /// 누른 순간을 기준으로 바로 등록하고, 등록되면 VoiceOver 로 울릴 시각을 알린다.
@@ -290,6 +299,44 @@ private struct AlarmRow<Subtitle: View>: View {
     }
 }
 
+/// 빠른 알람 제목 줄 (디자인 `Group Title 빠른 알람`). 왼쪽 제목, 오른쪽 끝에 지금 고른 사운드 버튼 (15pt, 요소 간격 4pt).
+/// 이름이 길면 이름만 뒤를 줄이고 제목은 줄이지 않는다.
+/// 바로 아래가 시간 버튼의 터치 영역이라, 사운드 버튼의 터치 영역은 위로만 `topTouchInset` 을 넓혀 44pt 를 채운다.
+private struct QuickAlarmTitleRow: View {
+    /// 제목 줄 높이 33pt + 11pt = 44pt. 섹션 헤더 밖은 눌리지 않아 헤더 안에 두고, 위 섹션 간격에서 그만큼 뺀다.
+    static let topTouchInset: CGFloat = 11
+
+    let soundName: String
+    let onTap: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            GroupTitle(title: QuickAlarm.title)
+                .fixedSize()
+                .padding(.top, Self.topTouchInset)
+            Spacer(minLength: 12)
+            Button(action: onTap) {
+                HStack(spacing: 4) {
+                    Image(systemName: "music.note")
+                    Text(soundName)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote)
+                }
+                .font(.subheadline)
+                .foregroundStyle(.tint)
+                .frame(maxHeight: .infinity)
+                .padding(.top, Self.topTouchInset)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("빠른 알람 사운드, \(soundName)")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// 빠른 알람 버튼 줄 (5분 · 10분 · 20분 · 30분 · 1시간). 시스템 Medium 버튼(높이 34pt)을 8pt 간격으로 왼쪽부터 둔다.
 /// 위 8pt (제목과의 간격) · 아래 8pt 까지 터치 영역으로 써서 44pt 를 넘기고, 2pt 를 더해 카드와 10pt 를 띄운다.
 /// 글자를 크게 써서 한 줄에 안 들어가면 가로로 스크롤한다.
@@ -363,4 +410,6 @@ private struct EmptyGroupRow: View {
 #Preview {
     AlarmListView()
         .environment(AlarmStore())
+        .environment(CustomSoundStore())
+        .environment(CookingTimerStore())
 }

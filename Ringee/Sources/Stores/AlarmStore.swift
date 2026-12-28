@@ -30,6 +30,8 @@ final class AlarmStore {
     private(set) var items: [AlarmItem] = []
     /// 아직 울리지 않은 빠른 알람 (울릴 순서, #67). `items` 와 따로 저장하고, 울리거나 끄면 지운다.
     private(set) var quickAlarms: [QuickAlarm] = []
+    /// 저장된 빠른 알람 사운드 설정 (#73). 쓸 때는 파일이 있는지 확인하는 `quickAlarmSound` 로 읽는다.
+    private var savedQuickAlarmSound: AlarmSound = .systemDefault
     private(set) var authorizationState: AlarmManager.AuthorizationState
     /// 출근 그룹(사무실 · 재택)의 요일. nil 이면 아직 정하지 않았고, 첫 출근 알람의 요일로 정한다.
     private(set) var commuteSchedule: CommuteSchedule?
@@ -42,6 +44,7 @@ final class AlarmStore {
     private let storageKey = "ringee.alarmItems"
     private let commuteScheduleKey = "ringee.commuteSchedule"
     private let quickAlarmsKey = "ringee.quickAlarms"
+    private let quickAlarmSoundKey = "ringee.quickAlarmSound"
     private let pendingCancellationsKey = "ringee.pendingCancellations"
 
     /// 저장된 알람 (AlarmKit 에 아직 남아 있는지와 상관없이)
@@ -53,6 +56,8 @@ final class AlarmStore {
     @ObservationIgnored private var registrationTasks: [UUID: Task<Bool, any Error>] = [:]
     /// 등록 중인 빠른 알람. 목록에는 아직 없지만, 등록 직후 앱이 꺼져도 남도록 저장은 먼저 한다.
     @ObservationIgnored private var registeringQuickAlarms: [UUID: QuickAlarm] = [:]
+    /// 사운드를 바꾸려고 새 ID 로 등록 중인 빠른 알람. 목록의 기존 알람과 바꾸기 전까지 남은 알람으로 보지 않는다 (#73).
+    @ObservationIgnored private var replacementQuickIDs: Set<UUID> = []
     /// `update` 가 새 ID 로 바꾸는 중인 알람 → 가장 최근의 새 ID. 그 사이 삭제하면 값이 없어진다.
     @ObservationIgnored private var replacements: [UUID: UUID] = [:]
     /// 취소하지 못해 다시 시도할 알람. 목록에는 켜진 채로 남아 있다.
@@ -97,6 +102,7 @@ final class AlarmStore {
         loadSavedItems()
         loadCommuteSchedule()
         loadQuickAlarms()
+        loadQuickAlarmSound()
         loadPendingCancellations()
         if let alarms = try? scheduler.registeredAlarms() {
             sync(with: alarms)
@@ -267,7 +273,9 @@ final class AlarmStore {
 
     /// `sound` 를 쓰는 알람을 모두 `replacement` 로 바꾼다 (내 사운드를 지울 때, #52).
     /// ID 는 그대로 두고, 울리는 알람은 같은 ID 로 AlarmKit 에 다시 등록한다.
+    /// 빠른 알람 설정과 등록된 빠른 알람도 함께 바꾼다 (#73).
     func replaceSound(_ sound: AlarmSound, with replacement: AlarmSound) async {
+        await replaceQuickAlarmSound(sound, with: replacement)
         let affected = savedItems.values.filter { $0.sound == sound }
         guard !affected.isEmpty else { return }
         for var item in affected {
@@ -302,7 +310,7 @@ final class AlarmStore {
     func addQuickAlarm(minutes: Int, at date: Date = .now) async throws -> QuickAlarm? {
         guard !QuickAlarm.isRepeatedTap(at: date, last: lastQuickTaps[minutes]) else { return nil }
         lastQuickTaps[minutes] = date
-        let alarm = QuickAlarm(minutes: minutes, after: date)
+        let alarm = QuickAlarm(minutes: minutes, after: date, sound: quickAlarmSound)
         #if DEBUG
         if Self.usesSampleData {
             quickAlarms = QuickAlarm.sorted(quickAlarms + [alarm])
@@ -349,6 +357,84 @@ final class AlarmStore {
         guard cancelAndConfirm(alarm.id) else { throw keepForRetry(alarm.id, .delete) }
         setPendingCancellation(nil, for: alarm.id)
         removeQuickAlarms([alarm.id])
+    }
+
+    // MARK: - Quick alarm sound (#73)
+
+    /// 다음에 맞추는 빠른 알람부터 쓸 사운드. 고른 내 사운드의 파일이 없으면 기본 사운드다.
+    var quickAlarmSound: AlarmSound { savedQuickAlarmSound.playable }
+
+    /// 빠른 알람 사운드를 바꿔 저장한다. 이미 등록된 빠른 알람은 그대로 둔다.
+    func setQuickAlarmSound(_ sound: AlarmSound) {
+        savedQuickAlarmSound = sound
+        #if DEBUG
+        if Self.usesSampleData { return }
+        #endif
+        defaults.set(sound.storageValue, forKey: quickAlarmSoundKey)
+    }
+
+    private func loadQuickAlarmSound() {
+        savedQuickAlarmSound = defaults.string(forKey: quickAlarmSoundKey).flatMap(AlarmSound.init(storageValue:)) ?? .systemDefault
+    }
+
+    /// 빠른 알람 설정과 등록된 빠른 알람에서 `sound` 를 `replacement` 로 바꾸고, 같은 시점으로 AlarmKit 에 다시 등록한다.
+    /// 새 ID 로 먼저 등록한 뒤 기존 알람을 취소하므로, 등록에 실패해도 기존 알람은 그 시점에 울린다.
+    /// 울릴 시점이 지났거나 울리는 중인 알람은 다시 등록하지 않는다.
+    private func replaceQuickAlarmSound(_ sound: AlarmSound, with replacement: AlarmSound) async {
+        if savedQuickAlarmSound == sound { setQuickAlarmSound(replacement) }
+        let affected = quickAlarms.filter { $0.sound == sound }
+        guard !affected.isEmpty else { return }
+        for index in quickAlarms.indices where quickAlarms[index].sound == sound {
+            quickAlarms[index].sound = replacement
+        }
+        #if DEBUG
+        if Self.usesSampleData { return }
+        #endif
+        persistQuickAlarms()
+        guard scheduler.authorizationState == .authorized else { return }
+        for alarm in affected where canReschedule(alarm) {
+            await reschedule(alarm, as: QuickAlarm(fireDate: alarm.fireDate, sound: replacement))
+        }
+    }
+
+    /// `alarm` 을 `updated` (새 ID, 같은 시점) 로 바꿔 등록한다. 취소하지 못한 쪽은 다시 시도하고 알린다 (#72).
+    private func reschedule(_ alarm: QuickAlarm, as updated: QuickAlarm) async {
+        // 저장은 하지 않는다. 그 사이 앱이 꺼지면 다음 실행 때 새 알람만 남은 알람으로 취소되고 기존 알람이 울린다.
+        replacementQuickIDs.insert(updated.id)
+        unconfirmedQuickIDs.insert(updated.id)
+        defer { replacementQuickIDs.remove(updated.id) }
+        let token = beginRegistration(updated.id)
+        do {
+            _ = try await runRegistration(updated.id, token: token) {
+                Self.configuration(for: updated)
+            } onCancelFailure: {}
+        } catch {
+            unconfirmedQuickIDs.remove(updated.id)
+            return // 기존 알람이 그대로 울린다.
+        }
+        // 등록하는 동안 지웠거나 울리기 시작했으면 새로 등록한 쪽을 취소한다.
+        guard canReschedule(alarm), let index = quickAlarms.firstIndex(where: { $0.id == alarm.id }) else {
+            if cancelAndConfirm(updated.id) {
+                unconfirmedQuickIDs.remove(updated.id)
+            } else {
+                quickAlarms = QuickAlarm.sorted(quickAlarms + [updated])
+                persistQuickAlarms()
+                reportBackgroundFailure(keepForRetry(updated.id, .delete))
+            }
+            return
+        }
+        quickAlarms[index] = updated
+        unconfirmedQuickIDs.remove(alarm.id)
+        persistQuickAlarms()
+        if !cancelAndConfirm(alarm.id) { reportBackgroundFailure(keepForRetry(alarm.id, .delete)) }
+    }
+
+    /// 아직 울릴 시점 전이고 AlarmKit 에서 기다리는 중인지. 삭제하려던 알람은 다시 등록하지 않는다.
+    private func canReschedule(_ alarm: QuickAlarm) -> Bool {
+        guard alarm.fireDate > .now, pendingCancellations[alarm.id] == nil,
+              let alarms = try? scheduler.registeredAlarms()
+        else { return false }
+        return alarms.contains { $0.id == alarm.id && $0.state == .scheduled }
     }
 
     // MARK: - 등록 (#72)
@@ -506,6 +592,7 @@ final class AlarmStore {
                 .union(quickAlarms.map(\.id))
                 // 등록은 끝났지만 아직 목록에 넣기 전인 빠른 알람
                 .union(registeringQuickAlarms.keys)
+                .union(replacementQuickIDs)
                 .union(pendingCancellations.keys),
             registeringIDs: registeringIDs,
             ownedIDs: isStorageTrusted ? nil : sessionIDs,
@@ -705,9 +792,9 @@ final class AlarmStore {
         )
     }
 
-    /// 빠른 알람의 AlarmKit 설정. 초까지 포함한 시점에 기본 사운드로 한 번만 울리고, 다시 알림은 없다.
+    /// 빠른 알람의 AlarmKit 설정. 초까지 포함한 시점에 등록할 때의 사운드로 한 번만 울리고, 다시 알림은 없다.
     private nonisolated static func configuration(for alarm: QuickAlarm) -> AlarmManager.AlarmConfiguration<RingeeAlarmMetadata> {
-        configuration(schedule: .fixed(alarm.fireDate), title: QuickAlarm.title, snoozeMinutes: nil, sound: .systemDefault)
+        configuration(schedule: .fixed(alarm.fireDate), title: QuickAlarm.title, snoozeMinutes: nil, sound: alarm.sound)
     }
 
     /// `snoozeMinutes` 가 nil 이면 다시 알림 없이 울린다.
@@ -910,6 +997,10 @@ final class AlarmStore {
     }
 
     private func persist() {
+        #if DEBUG
+        // 샘플 데이터가 저장된 알람을 덮어쓰지 않게 한다.
+        if Self.usesSampleData { return }
+        #endif
         let data = try? JSONEncoder().encode(Array(savedItems.values))
         defaults.set(data, forKey: storageKey)
     }

@@ -1,11 +1,13 @@
 import Foundation
 
-/// 버튼 한 번으로 등록하는 "N분 뒤" 알람 (#67). 기본 사운드로 한 번만 울리고, 울리거나 끄면 목록에서 사라진다.
+/// 버튼 한 번으로 등록하는 "N분 뒤" 알람 (#67). 한 번만 울리고, 울리거나 끄면 목록에서 사라진다.
 /// 시 · 분이 아니라 울릴 시점(초 포함)을 저장하고, 편집 · 그룹 · 반복이 없어 `AlarmItem` 과 따로 둔다.
 nonisolated struct QuickAlarm: Codable, Identifiable, Hashable, Sendable {
     let id: UUID
     /// 울릴 시점. 버튼을 누른 순간 + N분.
     let fireDate: Date
+    /// 등록할 때의 빠른 알람 사운드 (#73). 나중에 설정을 바꿔도 그대로 둔다.
+    var sound: AlarmSound
 
     /// 섹션 제목이자 시스템 알람 화면에 보이는 이름
     static let title = "빠른 알람"
@@ -13,13 +15,24 @@ nonisolated struct QuickAlarm: Codable, Identifiable, Hashable, Sendable {
     /// 버튼으로 고르는 시간 (분)
     static let minuteOptions = [5, 10, 20, 30, 60]
 
-    init(id: UUID = UUID(), fireDate: Date) {
+    init(id: UUID = UUID(), fireDate: Date, sound: AlarmSound = .systemDefault) {
         self.id = id
         self.fireDate = fireDate
+        self.sound = sound
     }
 
-    init(minutes: Int, after date: Date) {
-        self.init(fireDate: date.addingTimeInterval(TimeInterval(minutes * 60)))
+    init(minutes: Int, after date: Date, sound: AlarmSound = .systemDefault) {
+        self.init(fireDate: date.addingTimeInterval(TimeInterval(minutes * 60)), sound: sound)
+    }
+
+    /// 1.1.0 이 저장한 데이터에는 사운드가 없다. 그때는 기본 사운드로만 울렸다.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try container.decode(UUID.self, forKey: .id),
+            fireDate: try container.decode(Date.self, forKey: .fireDate),
+            sound: try container.decodeIfPresent(AlarmSound.self, forKey: .sound) ?? .systemDefault
+        )
     }
 
     /// 같은 버튼을 잇달아 누른 것으로 보고 한 번만 등록하는 간격 (초)

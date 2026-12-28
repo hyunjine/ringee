@@ -778,3 +778,104 @@ struct QuickAlarmDoubleTapTests {
         #expect(!QuickAlarm.isRepeatedTap(at: .now, last: .now.addingTimeInterval(60)))
     }
 }
+
+// MARK: - 빠른 알람 사운드 교체 (#73)
+
+/// 내 사운드를 지우면 그 사운드를 쓰던 빠른 알람을 새 ID 로 등록하고 기존 알람을 취소한다.
+@MainActor
+struct QuickAlarmSoundReplacementTests {
+    private let custom = AlarmSound.custom(UUID())
+
+    @Test func registersReplacementThenCancelsOld() async throws {
+        let quick = QuickAlarm(minutes: 10, after: .now, sound: custom)
+        let bell = QuickAlarm(minutes: 20, after: .now, sound: .bell)
+        let harness = try Harness(quickAlarms: [quick, bell])
+        let store = await harness.makeObservingStore()
+        await store.replaceSound(custom, with: .systemDefault)
+        #expect(store.quickAlarms.map(\.sound) == [.systemDefault, .bell])
+        #expect(store.quickAlarms.map(\.fireDate) == [quick.fireDate, bell.fireDate])
+        #expect(store.quickAlarms.last == bell)
+        #expect(!harness.scheduler.alarms.keys.contains(quick.id))
+        #expect(Set(harness.scheduler.alarms.keys) == Set(store.quickAlarms.map(\.id)))
+        #expect(try harness.savedQuickAlarms() == store.quickAlarms)
+    }
+
+    /// 등록 직후 정리가 끼어들어도 새 알람을 남은 알람으로 취소하지 않는다.
+    @Test func reconcileDuringReplacementKeepsNewAlarm() async throws {
+        let quick = QuickAlarm(minutes: 10, after: .now, sound: custom)
+        let harness = try Harness(quickAlarms: [quick])
+        let store = await harness.makeObservingStore()
+        harness.scheduler.onScheduled = {
+            // 실제 등록처럼 울릴 시점이 정해진 알람으로 바꾼다.
+            for id in harness.scheduler.scheduled { harness.scheduler.put(id, .scheduled, .fixed(quick.fireDate)) }
+            Task { @MainActor in store.refresh() }
+        }
+        await store.replaceSound(custom, with: .systemDefault)
+        await settle()
+        #expect(store.quickAlarms.count == 1)
+        #expect(Set(harness.scheduler.alarms.keys) == Set(store.quickAlarms.map(\.id)))
+    }
+
+    @Test func deletingDuringReplacementLeavesNothing() async throws {
+        let quick = QuickAlarm(minutes: 10, after: .now, sound: custom)
+        let harness = try Harness(quickAlarms: [quick])
+        let store = await harness.makeObservingStore()
+        harness.scheduler.holdsSchedule = true
+        let replacing = Task { await store.replaceSound(custom, with: .systemDefault) }
+        await wait { harness.scheduler.waitingCount == 1 }
+        try store.deleteQuickAlarm(try #require(store.quickAlarms.first))
+        harness.scheduler.release()
+        await replacing.value
+        #expect(harness.scheduler.scheduled.count == 1)
+        #expect(harness.scheduler.alarms.isEmpty)
+        #expect(store.quickAlarms.isEmpty)
+        #expect(try harness.savedQuickAlarms().isEmpty)
+    }
+
+    /// 지운 뒤 새로 등록된 쪽을 취소하지 못하면 다시 보여 주고 나중에 취소한다.
+    @Test func failedCancelOfNewAlarmIsShownThenRetried() async throws {
+        let quick = QuickAlarm(minutes: 10, after: .now, sound: custom)
+        let harness = try Harness(quickAlarms: [quick])
+        let store = await harness.makeObservingStore()
+        harness.scheduler.holdsSchedule = true
+        let replacing = Task { await store.replaceSound(custom, with: .systemDefault) }
+        await wait { harness.scheduler.waitingCount == 1 }
+        try store.deleteQuickAlarm(try #require(store.quickAlarms.first))
+        harness.scheduler.cancelFails = true
+        harness.scheduler.release()
+        await replacing.value
+        #expect(store.quickAlarms.map(\.id) == harness.scheduler.scheduled)
+        #expect(store.backgroundCancelFailures == 1)
+        harness.scheduler.cancelFails = false
+        harness.scheduler.send()
+        await wait { store.quickAlarms.isEmpty }
+        #expect(harness.scheduler.alarms.isEmpty)
+    }
+
+    @Test func failedCancelOfOldAlarmIsRetried() async throws {
+        let quick = QuickAlarm(minutes: 10, after: .now, sound: custom)
+        let harness = try Harness(quickAlarms: [quick])
+        let store = await harness.makeObservingStore()
+        harness.scheduler.cancelFails = true
+        await store.replaceSound(custom, with: .systemDefault)
+        #expect(store.backgroundCancelFailures == 1)
+        #expect(harness.scheduler.alarms.count == 2)
+        harness.scheduler.cancelFails = false
+        harness.scheduler.send()
+        await wait { harness.scheduler.alarms.count == 1 }
+        #expect(store.quickAlarms.map(\.id) == Array(harness.scheduler.alarms.keys))
+        #expect(store.quickAlarms.count == 1)
+    }
+
+    /// 등록하지 못하면 기존 알람이 그대로 울린다.
+    @Test func failedRegistrationKeepsOldAlarm() async throws {
+        let quick = QuickAlarm(minutes: 10, after: .now, sound: custom)
+        let harness = try Harness(quickAlarms: [quick])
+        let store = await harness.makeObservingStore()
+        harness.scheduler.scheduleError = FakeAlarmScheduler.Failure()
+        await store.replaceSound(custom, with: .systemDefault)
+        #expect(Array(harness.scheduler.alarms.keys) == [quick.id])
+        #expect(store.quickAlarms.map(\.id) == [quick.id])
+        #expect(store.quickAlarms.map(\.sound) == [.systemDefault])
+    }
+}
