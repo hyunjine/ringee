@@ -22,6 +22,15 @@ nonisolated struct QuickAlarm: Codable, Identifiable, Hashable, Sendable {
         self.init(fireDate: date.addingTimeInterval(TimeInterval(minutes * 60)))
     }
 
+    /// 같은 버튼을 잇달아 누른 것으로 보고 한 번만 등록하는 간격 (초)
+    static let repeatedTapInterval: TimeInterval = 1
+
+    /// 같은 버튼을 마지막으로 받아들인 `last` 에서 1초가 지나지 않았는지. 시계가 뒤로 갔으면 새로 누른 것으로 본다.
+    static func isRepeatedTap(at date: Date, last: Date?) -> Bool {
+        guard let last else { return false }
+        return (0..<repeatedTapInterval).contains(date.timeIntervalSince(last))
+    }
+
     /// 울릴 순서대로 정렬한다. 시각이 아니라 시점으로 비교해 자정을 넘겨도 순서가 맞다.
     static func sorted(_ alarms: some Sequence<QuickAlarm>) -> [QuickAlarm] {
         alarms.sorted { ($0.fireDate, $0.id.uuidString) < ($1.fireDate, $1.id.uuidString) }

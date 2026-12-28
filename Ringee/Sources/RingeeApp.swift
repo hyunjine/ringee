@@ -5,6 +5,7 @@ struct RingeeApp: App {
     @State private var store = AlarmStore()
     @State private var cookingStore = Self.makeCookingStore()
     @State private var customSounds = CustomSoundStore()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -13,6 +14,9 @@ struct RingeeApp: App {
                 .environment(cookingStore)
                 .environment(customSounds)
                 .task { store.startObserving() }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { store.refresh() }
+                }
         }
     }
 }

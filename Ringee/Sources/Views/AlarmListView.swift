@@ -15,6 +15,7 @@ struct AlarmListView: View {
     @Environment(\.openURL) private var openURL
     @State private var addRoute: AddRoute?
     @State private var editingItem: AlarmItem?
+    @State private var errorTitle = ""
     @State private var errorMessage: String?
 
     var body: some View {
@@ -40,7 +41,7 @@ struct AlarmListView: View {
                 AlarmEditView(editing: item, commuteSchedule: store.commuteSchedule)
             }
             .alert(
-                "알람을 켜지 못했습니다",
+                errorTitle,
                 isPresented: Binding(
                     get: { errorMessage != nil },
                     set: { if !$0 { errorMessage = nil } }
@@ -50,7 +51,18 @@ struct AlarmListView: View {
             } message: {
                 Text(errorMessage ?? "")
             }
+            .onChange(of: store.backgroundCancelFailures) { showError(AlarmStore.StoreError.cancelFailed) }
         }
+    }
+
+    private func showError(_ error: any Error) {
+        errorTitle = if case AlarmStore.StoreError.cancelFailed = error { "알람을 끄지 못했습니다" } else { "알람을 켜지 못했습니다" }
+        errorMessage = error.localizedDescription
+    }
+
+    /// 삭제하거나 끈다. AlarmKit 에서 취소하지 못하면 행이 남고 오류를 보여 준다.
+    private func cancel(_ action: () throws -> Void) {
+        do { try action() } catch { showError(error) }
     }
 
     /// 사무실 · 재택 · 일반 중 하나를 골라 추가 시트를 연다. 출근 그룹 사용 여부와 상관없이 항상 세 항목을 보여 준다.
@@ -140,7 +152,7 @@ struct AlarmListView: View {
                 }
             }
             .onDelete { offsets in
-                offsets.map { store.quickAlarms[$0] }.forEach(store.deleteQuickAlarm)
+                offsets.map { store.quickAlarms[$0] }.forEach { alarm in cancel { try store.deleteQuickAlarm(alarm) } }
             }
         } header: {
             VStack(alignment: .leading, spacing: 0) {
@@ -156,12 +168,12 @@ struct AlarmListView: View {
         let tappedAt = Date.now
         Task {
             do {
-                let alarm = try await store.addQuickAlarm(minutes: minutes, at: tappedAt)
+                guard let alarm = try await store.addQuickAlarm(minutes: minutes, at: tappedAt) else { return }
                 var announcement = AttributedString(alarm.registeredAnnouncement())
                 announcement.accessibilitySpeechAnnouncementPriority = .high
                 AccessibilityNotification.Announcement(announcement).post()
             } catch {
-                errorMessage = error.localizedDescription
+                showError(error)
             }
         }
     }
@@ -170,7 +182,7 @@ struct AlarmListView: View {
     private func quickEnabledBinding(for alarm: QuickAlarm) -> Binding<Bool> {
         Binding(
             get: { true },
-            set: { if !$0 { store.deleteQuickAlarm(alarm) } }
+            set: { if !$0 { cancel { try store.deleteQuickAlarm(alarm) } } }
         )
     }
 
@@ -188,7 +200,7 @@ struct AlarmListView: View {
                 }
             }
             .onDelete { offsets in
-                offsets.map { items[$0] }.forEach(store.delete)
+                offsets.map { items[$0] }.forEach { item in cancel { try store.delete(item) } }
             }
         }
     }
@@ -202,7 +214,7 @@ struct AlarmListView: View {
                     do {
                         try await store.setEnabled(item, enabled)
                     } catch {
-                        errorMessage = error.localizedDescription
+                        showError(error)
                     }
                 }
             }

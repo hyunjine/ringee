@@ -21,7 +21,9 @@ protocol CookingTimerScheduling: AnyObject {
 /// 카운트다운 · 일시정지 · 울림 상태가 Live Activity (`CookingTimerLiveActivity`) 로 보인다.
 ///
 /// AlarmKit 은 알람과 타이머를 한 목록으로 내보내므로 ID 로 구분한다.
-/// `CookingTimerStore` 는 자기 실행 ID 만, `AlarmStore` 는 자기 알람 ID 만 본다.
+/// `CookingTimerStore` 는 자기 실행 ID 만 보고, `AlarmStore` 는 자기 알람 ID 만 본다.
+/// 단, `AlarmStore` 는 주인 없는 알람을 취소하므로 실행은 반드시 `.timer` 로 (`schedule` 없이) 등록한다.
+/// 울릴 시각이 없는 것은 요리 타이머로 보고 취소하지 않는다 (`AlarmStore.orphanedAlarmIDs`, #72).
 final class AlarmKitCookingTimerScheduler: CookingTimerScheduling {
     enum SchedulerError: LocalizedError {
         case notAuthorized

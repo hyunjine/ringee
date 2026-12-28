@@ -15,7 +15,8 @@ struct AlarmEditView: View {
     @State private var isSaving = false
     @State private var isConfirmingDelete = false
     @State private var errorMessage: String?
-    /// 알람은 저장됐지만 출근 요일 반영에 실패한 경우. 오류를 보여 준 뒤 시트를 닫는다.
+    @State private var errorTitle = "알람을 저장하지 못했습니다"
+    /// 알람은 저장됐지만 출근 요일 반영이나 기존 알람 취소에 실패한 경우. 오류를 보여 준 뒤 시트를 닫는다.
     @State private var dismissesAfterError = false
 
     /// `commuteSchedule` 은 시트를 여는 시점의 저장소 출근 요일(`AlarmStore.commuteSchedule`)이다.
@@ -125,7 +126,7 @@ struct AlarmEditView: View {
                 Button("취소", role: .cancel) {}
             }
             .alert(
-                "알람을 저장하지 못했습니다",
+                errorTitle,
                 isPresented: Binding(
                     get: { errorMessage != nil },
                     set: { if !$0 { errorMessage = nil } }
@@ -180,6 +181,10 @@ struct AlarmEditView: View {
             } else {
                 try await store.add(draft.item)
             }
+        } catch AlarmStore.StoreError.cancelFailed {
+            // 새 값은 저장됐고 기존 알람만 남았다. 다시 저장하면 알람이 하나 더 생기므로, 출근 요일까지 반영한 뒤 알리고 닫는다.
+            errorTitle = "기존 알람을 끄지 못했습니다"
+            dismissesAfterError = true
         } catch {
             errorMessage = error.localizedDescription
             return
@@ -193,14 +198,24 @@ struct AlarmEditView: View {
                 return
             }
         }
-        dismiss()
+        if dismissesAfterError {
+            errorMessage = AlarmStore.StoreError.cancelFailed.localizedDescription
+        } else {
+            dismiss()
+        }
     }
 
     private func delete() {
         guard let editing else { return }
         let current = store.items.first { $0.id == editing.id } ?? editing
-        store.delete(current)
-        dismiss()
+        do {
+            try store.delete(current)
+            dismiss()
+        } catch {
+            errorTitle = "알람을 삭제하지 못했습니다"
+            dismissesAfterError = true
+            errorMessage = error.localizedDescription
+        }
     }
 }
 
