@@ -279,6 +279,7 @@ private struct QuickAddChips: View {
     }
 }
 
+#if DEBUG
 #Preview("새 타이머") {
     CookingTimerEditView(route: .add)
         .environment(CookingTimerStore.preview())
@@ -290,3 +291,4 @@ private struct QuickAddChips: View {
         .environment(CookingTimerStore.preview())
         .environment(CustomSoundStore())
 }
+#endif
