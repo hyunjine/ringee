@@ -359,7 +359,6 @@ extension CookingTimerStore {
         return store
     }
 }
-#endif
 
 #Preview("모음") {
     CookingListView()
@@ -371,7 +370,6 @@ extension CookingTimerStore {
         .environment(CookingTimerStore.preview([]))
 }
 
-#if DEBUG
 extension RingeeApp {
     /// `-cookingDesignCheck running|idle|empty` 로 실행하면 디자인 확인용 샘플로 요리 탭을 채운다.
     /// 실제 저장소를 건드리지 않도록 임시 UserDefaults 를 쓴다.
