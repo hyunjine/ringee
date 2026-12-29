@@ -76,21 +76,32 @@ struct QuickAlarmTests {
 
     // MARK: - 울림 · 삭제 판단
 
-    @Test func alertingAndMissingAlarmsAreFinished() {
+    @Test func onlyMissingAlarmsAreFinished() {
         let now = date(28, 9, 0)
         let scheduled = QuickAlarm(minutes: 5, after: now)
         let alerting = QuickAlarm(minutes: 10, after: now)
         let missing = QuickAlarm(minutes: 20, after: now)
+        let snoozing = QuickAlarm(fireDate: now.addingTimeInterval(-60))
+        let stopped = QuickAlarm(fireDate: now.addingTimeInterval(-60))
         let ids = AlarmStore.finishedQuickAlarmIDs(
-            in: [scheduled, alerting, missing],
-            states: [scheduled.id: .scheduled, alerting.id: .alerting],
+            in: [scheduled, alerting, missing, snoozing, stopped],
+            states: [scheduled.id: .scheduled, alerting.id: .alerting, snoozing.id: .countdown],
             unconfirmedIDs: [],
             now: now
         )
-        #expect(ids == [alerting.id, missing.id])
+        #expect(ids == [missing.id, stopped.id])
     }
 
-    /// 등록 중인 알람은 AlarmKit 목록에 없어도 남기고, 울리기 시작하거나 시점이 지나면 지운다.
+    @Test func subtitleShowsAlarmState() {
+        let now = date(28, 9, 0)
+        let alarm = QuickAlarm(minutes: 5, after: now)
+        #expect(alarm.subtitle(state: nil, now: now) == "5분 뒤 울림")
+        #expect(alarm.subtitle(state: .scheduled, now: now) == "5분 뒤 울림")
+        #expect(alarm.subtitle(state: .alerting, now: alarm.fireDate) == "울리는 중")
+        #expect(alarm.subtitle(state: .countdown, now: alarm.fireDate) == "5분 간격 다시 알림 대기 중")
+    }
+
+    /// 등록 중인 알람은 AlarmKit 목록에 없어도 남기고, 시점이 지나면 지운다.
     @Test func registeringAlarmIsNotFinished() {
         let now = date(28, 9, 0)
         let alarm = QuickAlarm(minutes: 5, after: now)
@@ -98,7 +109,7 @@ struct QuickAlarmTests {
             AlarmStore.finishedQuickAlarmIDs(in: [alarm], states: states, unconfirmedIDs: [alarm.id], now: now)
         }
         #expect(finished(states: [:], now: now).isEmpty)
-        #expect(finished(states: [alarm.id: .alerting], now: now) == [alarm.id])
+        #expect(finished(states: [alarm.id: .alerting], now: alarm.fireDate).isEmpty)
         #expect(finished(states: [:], now: alarm.fireDate) == [alarm.id])
     }
 

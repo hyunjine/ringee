@@ -1,6 +1,8 @@
+import AlarmKit
 import Foundation
 
-/// 버튼 한 번으로 등록하는 "N분 뒤" 알람 (#67). 한 번만 울리고, 울리거나 끄면 목록에서 사라진다.
+/// 버튼 한 번으로 등록하는 "N분 뒤" 알람 (#67). 반복 없이 울리고, 울림을 끝내거나 끄면 목록에서 사라진다.
+/// 울릴 때 "다시 알림" 을 누르면 `snoozeMinutes` 분 뒤 다시 울리고, 그동안은 목록에 남는다.
 /// 시 · 분이 아니라 울릴 시점(초 포함)을 저장하고, 편집 · 그룹 · 반복이 없어 `AlarmItem` 과 따로 둔다.
 nonisolated struct QuickAlarm: Codable, Identifiable, Hashable, Sendable {
     let id: UUID
@@ -14,6 +16,9 @@ nonisolated struct QuickAlarm: Codable, Identifiable, Hashable, Sendable {
 
     /// 버튼으로 고르는 시간 (분)
     static let minuteOptions = [5, 10, 20, 30, 60]
+
+    /// "다시 알림" 을 눌렀을 때 다시 울리기까지의 시간 (분)
+    static let snoozeMinutes = 5
 
     init(id: UUID = UUID(), fireDate: Date, sound: AlarmSound = .systemDefault) {
         self.id = id
@@ -58,7 +63,16 @@ nonisolated struct QuickAlarm: Codable, Identifiable, Hashable, Sendable {
         return minutes == 0 ? "\(hours)시간" : "\(hours)시간 \(minutes)분"
     }
 
-    /// 목록 행의 부제 ("10분 뒤 울림"). 남은 시간을 분 단위로 올림하고, 최소 1분으로 보여 준다.
+    /// 목록 행의 부제. 울리기 시작한 뒤에는 남은 시간 대신 상태를 보여 준다.
+    func subtitle(state: Alarm.State?, now: Date) -> String {
+        switch state {
+        case .alerting: "울리는 중"
+        case .countdown, .paused: "\(Self.durationText(minutes: Self.snoozeMinutes)) 간격 다시 알림 대기 중"
+        default: remainingText(now: now)
+        }
+    }
+
+    /// 울리기 전의 부제 ("10분 뒤 울림"). 남은 시간을 분 단위로 올림하고, 최소 1분으로 보여 준다.
     func remainingText(now: Date) -> String {
         // 시점끼리 더하고 빼며 생기는 부동소수점 오차로 1분이 더해지지 않도록 1ms 를 뺀다.
         let minutes = ((fireDate.timeIntervalSince(now) - 0.001) / 60).rounded(.up)

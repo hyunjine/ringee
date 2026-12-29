@@ -28,8 +28,11 @@ final class AlarmStore {
     }
 
     private(set) var items: [AlarmItem] = []
-    /// 아직 울리지 않은 빠른 알람 (울릴 순서, #67). `items` 와 따로 저장하고, 울리거나 끄면 지운다.
+    /// 아직 끝나지 않은 빠른 알람 (울릴 순서, #67). `items` 와 따로 저장하고, 울림을 끝내거나 끄면 지운다.
+    /// 울리는 중 · 다시 알림을 기다리는 중에도 남겨 취소할 수 있게 한다.
     private(set) var quickAlarms: [QuickAlarm] = []
+    /// 빠른 알람의 AlarmKit 상태 (울리는 중 · 다시 알림 대기 중을 구분해 보여 준다)
+    private(set) var quickAlarmStates: [UUID: Alarm.State] = [:]
     /// 저장된 빠른 알람 사운드 설정 (#73). 쓸 때는 파일이 있는지 확인하는 `quickAlarmSound` 로 읽는다.
     private var savedQuickAlarmSound: AlarmSound = .systemDefault
     private(set) var authorizationState: AlarmManager.AuthorizationState
@@ -607,7 +610,7 @@ final class AlarmStore {
     /// 조금이라도 불확실하면 넣지 않는다:
     /// - 요리 타이머. ID 를 몰라도(등록 중이거나 저장소를 아직 안 읽었어도) 울릴 시각이 없는 것으로 구분한다.
     /// - 등록 중인 알람 (`registeringIDs`)
-    /// - 울리는 중 · 다시 알림을 기다리는 중 · 일시정지. 빠른 알람은 울리기 시작하면 목록에서 빠지지만 계속 울려야 한다.
+    /// - 울리는 중 · 다시 알림을 기다리는 중 · 일시정지. 1.1.0 이 울리기 시작할 때 목록에서 뺀 빠른 알람도 계속 울려야 한다.
     /// - 울릴 시점이 이미 된 알람. AlarmKit 이 아직 울림 상태로 바꾸지 않았을 수 있다 (시뮬레이터에서 보통 약 10ms, 그때 다른 알람을 등록하면 약 2초).
     /// - `ownedIDs` 를 넘겼으면 그 밖의 알람 (저장된 알람을 읽지 못해 우리가 등록한 것만 확신할 수 있을 때)
     nonisolated static func orphanedAlarmIDs(
@@ -792,9 +795,9 @@ final class AlarmStore {
         )
     }
 
-    /// 빠른 알람의 AlarmKit 설정. 초까지 포함한 시점에 등록할 때의 사운드로 한 번만 울리고, 다시 알림은 없다.
+    /// 빠른 알람의 AlarmKit 설정. 초까지 포함한 시점에 등록할 때의 사운드로 울리고, "다시 알림" 을 누르면 5분 뒤 다시 울린다.
     private nonisolated static func configuration(for alarm: QuickAlarm) -> AlarmManager.AlarmConfiguration<RingeeAlarmMetadata> {
-        configuration(schedule: .fixed(alarm.fireDate), title: QuickAlarm.title, snoozeMinutes: nil, sound: alarm.sound)
+        configuration(schedule: .fixed(alarm.fireDate), title: QuickAlarm.title, snoozeMinutes: QuickAlarm.snoozeMinutes, sound: alarm.sound)
     }
 
     /// `snoozeMinutes` 가 nil 이면 다시 알림 없이 울린다.
@@ -865,7 +868,7 @@ final class AlarmStore {
     /// 울린 알람도 사용자가 삭제하기 전까지 목록에 남는다.
     /// AlarmKit 목록에는 요리 타이머 실행(`CookingTimerStore.runs`)도 섞여 있으므로, 저장된 알람 ID 만 다룬다.
     /// 켜져 있던 "반복 안 함" 알람이 AlarmKit 에서 사라졌으면 울린 것으로 보고 꺼진 상태로 바꾼다.
-    /// 빠른 알람만 예외로, 울리기 시작하면 목록에서 지운다.
+    /// 빠른 알람만 예외로, 울림이 끝나 AlarmKit 에서 사라지면 목록에서 지운다.
     ///
     /// 받은 목록은 예전 것일 수 있어, 지금 AlarmKit 에서 다시 읽은 목록에도 없을 때만 사라진 것으로 본다 (#72).
     private func sync(with snapshot: [RegisteredAlarm]) {
@@ -909,10 +912,10 @@ final class AlarmStore {
         Set(items.filter { $0.isEnabled && $0.isOneTime && !liveIDs.contains($0.id) }.map(\.id))
     }
 
-    /// 울리는 중이거나 이미 끝난 빠른 알람의 ID.
-    /// - 아직 예약된 상태(`scheduled`)면 끝나지 않았다. 울릴 시점 직후에는 AlarmKit 이 울림 상태로 바꾸기 전일 수 있다.
-    /// - 울릴 시점이 지났으면 끝난 것이다 (앱이 꺼져 있는 동안 울린 경우 포함).
-    /// - 울리는 중(`alerting`)이거나 AlarmKit 에서 사라졌으면 끝난 것이다.
+    /// 울림이 끝난 빠른 알람의 ID.
+    /// - AlarmKit 에 남아 있으면 끝나지 않았다 (울리기 전 · 울리는 중 · 다시 알림을 기다리는 중).
+    /// - 없는데 울릴 시점이 지났으면 끝난 것이다 (앱이 꺼져 있는 동안 울린 경우 포함).
+    /// - 울릴 시점 전에 AlarmKit 에서 사라졌어도 끝난 것이다.
     ///   단, `unconfirmedIDs` (등록 중이거나 등록 직후라 아직 목록에서 본 적 없는 알람) 는 없어도 끝난 것으로 보지 않는다.
     ///
     /// `states` 는 AlarmKit 의 알람 상태. 권한이 없어 믿을 수 없으면 nil 을 넘기고, 그때는 시점만 본다.
@@ -923,15 +926,13 @@ final class AlarmStore {
         now: Date
     ) -> Set<UUID> {
         Set(alarms.filter { alarm in
-            if states?[alarm.id] == .scheduled { return false }
+            if states?[alarm.id] != nil { return false }
             if alarm.fireDate <= now { return true }
-            guard let states else { return false }
-            guard let state = states[alarm.id] else { return !unconfirmedIDs.contains(alarm.id) }
-            return state == .alerting
+            return states != nil && !unconfirmedIDs.contains(alarm.id)
         }.map(\.id))
     }
 
-    /// 울렸거나 끝난 빠른 알람을 목록에서만 지운다. AlarmKit 에서 취소하면 울리던 소리가 멈추므로 취소하지 않는다.
+    /// 끝난 빠른 알람을 목록에서 지운다. AlarmKit 에는 이미 없으므로 취소하지 않는다.
     private func removeFinishedQuickAlarms(states: [UUID: Alarm.State]?) {
         if let states { unconfirmedQuickIDs.subtract(states.keys) }
         let finished = Self.finishedQuickAlarmIDs(
@@ -944,6 +945,9 @@ final class AlarmStore {
             vanishedQuickAlarms[alarm.id] = alarm
         }
         if !finished.isEmpty { removeQuickAlarms(finished) }
+        let ids = Set(quickAlarms.map(\.id))
+        let current = (states ?? [:]).filter { ids.contains($0.key) }
+        if quickAlarmStates != current { quickAlarmStates = current }
     }
 
     private func removeQuickAlarms(_ ids: Set<UUID>) {
