@@ -90,6 +90,12 @@ nonisolated enum AlarmSound: Hashable, Codable, Identifiable, Sendable {
         return Bundle.main.url(forResource: fileName, withExtension: nil)
     }
 
+    /// 실제로 울릴 수 있는 사운드. 내 사운드인데 파일이 없으면 기본 사운드다.
+    var playable: AlarmSound {
+        guard isCustom, let fileURL else { return self }
+        return FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)) ? self : .systemDefault
+    }
+
     /// AlarmKit 이 쓰는 사운드. `.named` 는 앱 번들과 `Library/Sounds` 에서 파일을 찾는다.
     var alertSound: AlertConfiguration.AlertSound {
         guard let fileName else { return .default }

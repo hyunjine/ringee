@@ -76,21 +76,32 @@ struct QuickAlarmTests {
 
     // MARK: - 울림 · 삭제 판단
 
-    @Test func alertingAndMissingAlarmsAreFinished() {
+    @Test func onlyMissingAlarmsAreFinished() {
         let now = date(28, 9, 0)
         let scheduled = QuickAlarm(minutes: 5, after: now)
         let alerting = QuickAlarm(minutes: 10, after: now)
         let missing = QuickAlarm(minutes: 20, after: now)
+        let snoozing = QuickAlarm(fireDate: now.addingTimeInterval(-60))
+        let stopped = QuickAlarm(fireDate: now.addingTimeInterval(-60))
         let ids = AlarmStore.finishedQuickAlarmIDs(
-            in: [scheduled, alerting, missing],
-            states: [scheduled.id: .scheduled, alerting.id: .alerting],
+            in: [scheduled, alerting, missing, snoozing, stopped],
+            states: [scheduled.id: .scheduled, alerting.id: .alerting, snoozing.id: .countdown],
             unconfirmedIDs: [],
             now: now
         )
-        #expect(ids == [alerting.id, missing.id])
+        #expect(ids == [missing.id, stopped.id])
     }
 
-    /// 등록 중인 알람은 AlarmKit 목록에 없어도 남기고, 울리기 시작하거나 시점이 지나면 지운다.
+    @Test func subtitleShowsAlarmState() {
+        let now = date(28, 9, 0)
+        let alarm = QuickAlarm(minutes: 5, after: now)
+        #expect(alarm.subtitle(state: nil, now: now) == "5분 뒤 울림")
+        #expect(alarm.subtitle(state: .scheduled, now: now) == "5분 뒤 울림")
+        #expect(alarm.subtitle(state: .alerting, now: alarm.fireDate) == "울리는 중")
+        #expect(alarm.subtitle(state: .countdown, now: alarm.fireDate) == "5분 간격 다시 알림 대기 중")
+    }
+
+    /// 등록 중인 알람은 AlarmKit 목록에 없어도 남기고, 시점이 지나면 지운다.
     @Test func registeringAlarmIsNotFinished() {
         let now = date(28, 9, 0)
         let alarm = QuickAlarm(minutes: 5, after: now)
@@ -98,7 +109,7 @@ struct QuickAlarmTests {
             AlarmStore.finishedQuickAlarmIDs(in: [alarm], states: states, unconfirmedIDs: [alarm.id], now: now)
         }
         #expect(finished(states: [:], now: now).isEmpty)
-        #expect(finished(states: [alarm.id: .alerting], now: now) == [alarm.id])
+        #expect(finished(states: [alarm.id: .alerting], now: alarm.fireDate).isEmpty)
         #expect(finished(states: [:], now: alarm.fireDate) == [alarm.id])
     }
 
@@ -116,6 +127,21 @@ struct QuickAlarmTests {
         let alarm = QuickAlarm(minutes: 10, after: date(28, 9, 41, 37).addingTimeInterval(0.123456))
         let decoded = try JSONDecoder().decode(QuickAlarm.self, from: JSONEncoder().encode(alarm))
         #expect(decoded == alarm)
+    }
+
+    @Test func soundRoundTrips() throws {
+        let alarm = QuickAlarm(minutes: 10, after: date(28, 9, 41), sound: .custom(UUID()))
+        let decoded = try JSONDecoder().decode(QuickAlarm.self, from: JSONEncoder().encode(alarm))
+        #expect(decoded == alarm)
+    }
+
+    /// 1.1.0 이 저장한 빠른 알람에는 사운드가 없다. 기본 사운드로 읽는다. (#73)
+    @Test func reads1_1_0Data() throws {
+        let id = UUID()
+        let json = #"[{"id":"\#(id.uuidString)","fireDate":820000000.25}]"#
+        let decoded = try JSONDecoder().decode([QuickAlarm].self, from: Data(json.utf8))
+        #expect(decoded == [QuickAlarm(id: id, fireDate: Date(timeIntervalSinceReferenceDate: 820_000_000.25))])
+        #expect(decoded.first?.sound == .systemDefault)
     }
 }
 
@@ -164,5 +190,95 @@ struct AlarmStoreQuickAlarmTests {
         #expect(store.items.map(\.group) == [.office, .general])
         #expect(store.items.last?.isOneTime == true)
         #expect(store.quickAlarms.isEmpty)
+    }
+}
+
+/// 빠른 알람 사운드 설정 (#73)
+@MainActor
+struct QuickAlarmSoundTests {
+    private static let soundKey = "ringee.quickAlarmSound"
+    private static let alarmsKey = "ringee.quickAlarms"
+
+    private func makeDefaults() throws -> UserDefaults {
+        let suite = "RingeeTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        return defaults
+    }
+
+    /// `Library/Sounds` 에 내 사운드 파일을 만들어 `body` 를 실행하고 지운다.
+    private func withCustomSound(_ body: (AlarmSound, URL) async throws -> Void) async throws {
+        let sound = AlarmSound.custom(UUID())
+        let url = try #require(sound.fileURL)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([0]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await body(sound, url)
+    }
+
+    @Test func defaultsToSystemSound() throws {
+        #expect(AlarmStore(defaults: try makeDefaults()).quickAlarmSound == .systemDefault)
+    }
+
+    @Test func unknownSavedValueFallsBackToDefault() throws {
+        let defaults = try makeDefaults()
+        defaults.set("siren", forKey: Self.soundKey)
+        #expect(AlarmStore(defaults: defaults).quickAlarmSound == .systemDefault)
+    }
+
+    @Test func remembersChosenSound() async throws {
+        let defaults = try makeDefaults()
+        AlarmStore(defaults: defaults).setQuickAlarmSound(.chime)
+        #expect(AlarmStore(defaults: defaults).quickAlarmSound == .chime)
+
+        try await withCustomSound { sound, _ in
+            AlarmStore(defaults: defaults).setQuickAlarmSound(sound)
+            #expect(AlarmStore(defaults: defaults).quickAlarmSound == sound)
+        }
+    }
+
+    @Test func missingFileFallsBackToDefault() async throws {
+        let defaults = try makeDefaults()
+        try await withCustomSound { sound, url in
+            let store = AlarmStore(defaults: defaults)
+            store.setQuickAlarmSound(sound)
+            try FileManager.default.removeItem(at: url)
+            #expect(store.quickAlarmSound == .systemDefault)
+            #expect(AlarmStore(defaults: defaults).quickAlarmSound == .systemDefault)
+        }
+    }
+
+    @Test func deletingSoundResetsSetting() async throws {
+        let defaults = try makeDefaults()
+        try await withCustomSound { sound, _ in
+            let store = AlarmStore(defaults: defaults)
+            store.setQuickAlarmSound(sound)
+            await store.replaceSound(.custom(UUID()), with: .systemDefault)
+            #expect(store.quickAlarmSound == sound)
+
+            await store.replaceSound(sound, with: .systemDefault)
+            #expect(store.quickAlarmSound == .systemDefault)
+            #expect(defaults.string(forKey: Self.soundKey) == "systemDefault")
+        }
+    }
+
+    /// 설정을 바꿔도 등록된 알람의 사운드는 그대로고, 쓰던 내 사운드를 지우면 그 알람만 기본으로 바뀐다. 울릴 시점은 같다.
+    @Test(.enabled("AlarmKit 권한이 있으면 등록되지 않은 알람은 저장소가 지운다") { AlarmManager.shared.authorizationState != .authorized })
+    func registeredAlarmsKeepSoundUntilItIsDeleted() async throws {
+        let defaults = try makeDefaults()
+        let custom = AlarmSound.custom(UUID())
+        let withCustom = QuickAlarm(minutes: 10, after: .now, sound: custom)
+        let withBell = QuickAlarm(minutes: 20, after: .now, sound: .bell)
+        defaults.set(try JSONEncoder().encode([withCustom, withBell]), forKey: Self.alarmsKey)
+        let store = AlarmStore(defaults: defaults)
+
+        store.setQuickAlarmSound(.morning)
+        #expect(store.quickAlarms == [withCustom, withBell])
+
+        await store.replaceSound(custom, with: .systemDefault)
+        #expect(store.quickAlarms.map(\.sound) == [.systemDefault, .bell])
+        #expect(store.quickAlarms.map(\.fireDate) == [withCustom.fireDate, withBell.fireDate])
+        #expect(store.quickAlarmSound == .morning)
+        #expect(AlarmStore(defaults: defaults).quickAlarms == store.quickAlarms)
     }
 }
