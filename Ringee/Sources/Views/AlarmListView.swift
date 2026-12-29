@@ -152,7 +152,7 @@ struct AlarmListView: View {
             ForEach(store.quickAlarms) { alarm in
                 AlarmRow(time: alarm.fireDate, isEnabled: quickEnabledBinding(for: alarm), onTap: nil) {
                     TimelineView(.periodic(from: alarm.remainingTextStart, by: 60)) { context in
-                        Text(alarm.remainingText(now: context.date))
+                        Text(alarm.subtitle(state: store.quickAlarmStates[alarm.id], now: context.date))
                     }
                 }
             }

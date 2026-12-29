@@ -530,7 +530,7 @@ struct OrphanedAlarmTests {
         #expect(!orphans(state, .timer))
     }
 
-    /// 울리는 중(목록에서 빠진 빠른 알람) · 다시 알림 카운트다운 중에는 취소하지 않는다.
+    /// 울리는 중 · 다시 알림 카운트다운 중에는 취소하지 않는다.
     @Test(arguments: [Alarm.State.alerting, .countdown, .paused])
     func activeAlarmsAreNeverOrphans(state: Alarm.State) {
         #expect(!orphans(state, .fixed(now.addingTimeInterval(-1))))
@@ -610,18 +610,35 @@ struct AlarmReconcileTests {
         #expect(store.items.map(\.isEnabled) == [true])
     }
 
-    /// 빠른 알람이 울리기 시작하면 목록에서는 빠지지만 계속 울린다.
-    @Test func alertingQuickAlarmLeavesListButKeepsRinging() async throws {
-        let quick = QuickAlarm(minutes: 5, after: .now)
+    /// 빠른 알람은 울리는 중 · 다시 알림을 기다리는 중에도 목록에 남고, 끄면(AlarmKit 에서 사라지면) 지운다.
+    @Test func quickAlarmStaysUntilStopped() async throws {
+        let quick = QuickAlarm(fireDate: .now.addingTimeInterval(-1))
         let harness = try Harness(quickAlarms: [quick])
         let store = await harness.makeObservingStore()
-        harness.scheduler.put(quick.id, .alerting, .fixed(quick.fireDate))
+        for state in [Alarm.State.alerting, .countdown, .alerting] {
+            harness.scheduler.put(quick.id, state, .fixed(quick.fireDate))
+            harness.scheduler.send()
+            await wait { store.quickAlarmStates[quick.id] == state }
+            #expect(store.quickAlarms == [quick])
+        }
+        #expect(harness.scheduler.stopped.isEmpty)
+        harness.scheduler.alarms = [:]
         harness.scheduler.send()
         await wait { store.quickAlarms.isEmpty }
-        harness.scheduler.send()
-        await settle()
-        #expect(harness.scheduler.alarms[quick.id]?.state == .alerting)
-        #expect(harness.scheduler.stopped.isEmpty)
+        #expect(store.quickAlarmStates.isEmpty)
+        #expect(try harness.savedQuickAlarms().isEmpty)
+    }
+
+    /// 앱을 다시 켜도 다시 알림을 기다리는 빠른 알람이 보이고, 지우면 다시 울리지 않는다.
+    @Test func snoozingQuickAlarmCanBeDeletedAfterRelaunch() async throws {
+        let quick = QuickAlarm(fireDate: .now.addingTimeInterval(-60))
+        let harness = try Harness(quickAlarms: [quick])
+        harness.scheduler.put(quick.id, .countdown, .fixed(quick.fireDate))
+        let store = await harness.makeObservingStore()
+        #expect(store.quickAlarms == [quick])
+        try store.deleteQuickAlarm(quick)
+        #expect(store.quickAlarms.isEmpty)
+        #expect(harness.scheduler.alarms.isEmpty)
     }
 
     /// 저장된 알람이 있는데 해석하지 못하면 모르는 알람을 취소하지 않는다.
@@ -694,7 +711,7 @@ struct AlarmStaleSnapshotTests {
             AlarmStore.finishedQuickAlarmIDs(in: [alarm], states: states, unconfirmedIDs: [], now: .now)
         }
         #expect(finished([alarm.id: .scheduled]).isEmpty)
-        #expect(finished([alarm.id: .alerting]) == [alarm.id])
+        #expect(finished([alarm.id: .alerting]).isEmpty)
         #expect(finished([:]) == [alarm.id])
     }
 
