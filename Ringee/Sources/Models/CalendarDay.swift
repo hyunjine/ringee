@@ -73,6 +73,20 @@ nonisolated struct CalendarDay: Hashable, Comparable, Codable, Sendable {
         "\(month)월 \(day)일 \(weekday(calendar: calendar).shortName)요일"
     }
 
+    /// 여러 달을 모아 보여 줄 때의 "1월 1일 (금)". `currentYear` 가 아니면 "2027년 1월 1일 (금)".
+    func text(currentYear: Int, calendar: Calendar = .current) -> String {
+        yearPrefix(currentYear) + text(calendar: calendar)
+    }
+
+    /// VoiceOver 용 "1월 1일 금요일". `currentYear` 가 아니면 연도를 붙인다.
+    func spokenText(currentYear: Int, calendar: Calendar = .current) -> String {
+        yearPrefix(currentYear) + spokenText(calendar: calendar)
+    }
+
+    private func yearPrefix(_ currentYear: Int) -> String {
+        year == currentYear ? "" : "\(year)년 "
+    }
+
     // MARK: - Codable
 
     init(from decoder: any Decoder) throws {
@@ -134,4 +148,7 @@ nonisolated struct CalendarMonth: Hashable, Comparable, Sendable {
         while cells.count % 7 != 0 { cells.append(nil) }
         return stride(from: 0, to: cells.count, by: 7).map { Array(cells[$0..<$0 + 7]) }
     }
+
+    /// 달력에 나오는 가장 많은 주 수. 달을 넘겨도 높이가 바뀌지 않도록 모든 달을 이 높이로 그린다.
+    static let maxWeeks = 6
 }
