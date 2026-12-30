@@ -4,7 +4,14 @@ import SwiftUI
 /// 등록된 알람 목록. 출근(사무실 · 재택) → 일반 그룹 → 빠른 알람 순서로 보여 준다.
 /// 오른쪽 위 + 메뉴에서 그룹을 골라 새 알람을 추가하고, 행을 누르면 편집한다.
 /// 빠른 알람은 섹션의 버튼을 누르면 바로 등록되고 편집은 없다. (#67) 제목 줄 오른쪽에서 사운드를 고른다. (#73)
+/// 왼쪽 위 달력 버튼으로 쉬는 날 시트를 열고, 오늘 · 내일이 쉬는 날이면 맨 위에 안내를 보여 준다. (#82)
 struct AlarmListView: View {
+    /// 쉬는 날 시트. `month` 가 있으면 그 달부터 보여 준다 (말일 알림을 누른 경우).
+    private struct DaysOffRoute: Identifiable {
+        let id = UUID()
+        var month: CalendarMonth?
+    }
+
     /// + 메뉴에서 고른 그룹으로 여는 추가 시트
     private struct AddRoute: Identifiable {
         let id = UUID()
@@ -13,7 +20,10 @@ struct AlarmListView: View {
 
     @Environment(AlarmStore.self) private var store
     @Environment(CustomSoundStore.self) private var customSounds
+    @Environment(HolidayStore.self) private var holidays
+    @Environment(DayOffReminderStore.self) private var reminder
     @Environment(\.openURL) private var openURL
+    @State private var daysOffRoute: DaysOffRoute?
     @State private var addRoute: AddRoute?
     @State private var editingItem: AlarmItem?
     @State private var isPickingQuickSound = false
@@ -26,15 +36,38 @@ struct AlarmListView: View {
                 if store.authorizationState == .denied {
                     deniedView
                 } else {
-                    list
+                    // 날짜가 바뀌면 쉬는 날 안내가 바뀌도록 1분마다 다시 그린다.
+                    TimelineView(.everyMinute) { context in
+                        list(now: context.date)
+                    }
                 }
             }
             .glassNavigationTitle("알람")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        daysOffRoute = DaysOffRoute()
+                    } label: {
+                        Image(systemName: "calendar")
+                    }
+                    .accessibilityLabel("쉬는 날")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     addMenu
                 }
                 .sharedBackgroundVisibility(.hidden)
+            }
+            .sheet(item: $daysOffRoute) { route in
+                DaysOffView(daysOff: store.daysOff, month: route.month)
+            }
+            .onChange(of: reminder.requestedMonth, initial: true) { _, month in
+                // 말일 알림을 눌렀다. 다른 시트를 닫고 다음 달 달력을 연다.
+                guard let month else { return }
+                reminder.requestedMonth = nil
+                addRoute = nil
+                editingItem = nil
+                isPickingQuickSound = false
+                daysOffRoute = DaysOffRoute(month: month)
             }
             .sheet(item: $addRoute) { route in
                 AlarmEditView(group: route.group, commuteSchedule: store.commuteSchedule)
@@ -102,8 +135,10 @@ struct AlarmListView: View {
     /// 간격은 디자인 `01 알람 목록` 기준: 그룹 제목 22pt Bold (높이 33pt), 하위 그룹 캡션 13pt (위아래 8pt),
     /// 하위 그룹 카드 사이 10pt, 출근 ↔ 일반 ↔ 빠른 알람 사이 20pt, 일반 제목 ↔ 카드 12pt.
     /// List 가 섹션 헤더에 더하는 여백을 빼고 시뮬레이터에서 픽셀로 맞춘 값이라 숫자가 디자인 값과 조금 다르다.
-    private var list: some View {
+    private func list(now: Date) -> some View {
         List {
+            dayOffNotice(now: now)
+
             ForEach(AlarmGroup.commuteGroups) { group in
                 Section {
                     groupRows(for: group)
@@ -144,6 +179,50 @@ struct AlarmListView: View {
         .animation(.default, value: store.quickAlarms)
         // 디자인 `List` 위 여백 0: 내비게이션 바 바로 아래에서 "출근" 제목이 시작한다.
         .contentMargins(.top, 3, for: .scrollContent)
+    }
+
+    /// 오늘이나 내일이 쉬는 날이면 맨 위에 보여 주는 안내 (디자인 `Day Off Notice`). 누르면 쉬는 날 시트를 연다.
+    @ViewBuilder
+    private func dayOffNotice(now: Date) -> some View {
+        Group {
+            if let notice = DayOffNotice(daysOff: store.daysOff, now: now, holidayName: { holidays.name(for: $0) }) {
+                Section {
+                    Button {
+                        daysOffRoute = DaysOffRoute()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "calendar")
+                                .font(.system(size: 22))
+                                .foregroundStyle(.tint)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(notice.title)
+                                    .font(.headline)
+                                    .foregroundStyle(Color(uiColor: .label))
+                                Text(notice.subtitle())
+                                    .font(.footnote)
+                                    .foregroundStyle(Color(uiColor: .secondaryLabel))
+                            }
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                        }
+                        .padding(.vertical, 12)
+                        .padding(.leading, 20)
+                        .padding(.trailing, 16)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(notice.accessibilityLabel())
+                    .accessibilityAddTraits(.isButton)
+                    .task(id: notice.day) { await holidays.load(CalendarMonth(notice.day)) }
+                }
+                .listSectionSpacing(21)
+            }
+        }
     }
 
     /// 버튼은 섹션 헤더에 둔다. 알람이 없으면 카드 없이 제목과 버튼만 남고, 행이 아니라서 버튼마다 따로 눌린다.

@@ -15,6 +15,8 @@ private final class FakeAlarmScheduler: AlarmScheduling {
     var scheduleError: (any Error)?
     /// true 면 `release()` 할 때까지 등록이 끝나지 않는다.
     var holdsSchedule = false
+    /// 고정 알람을 이만큼 등록한 뒤부터 실패한다.
+    var failsFixedAfter: Int?
     /// 등록이 끝나 돌려주기 직전에 부른다.
     var onScheduled: (() -> Void)?
     /// 등록한 순서 (실패한 것은 빼고)
@@ -27,11 +29,16 @@ private final class FakeAlarmScheduler: AlarmScheduling {
 
     func requestAuthorization() async throws -> AlarmManager.AuthorizationState { authorizationState }
 
-    func schedule(id: UUID, configuration: sending AlarmManager.AlarmConfiguration<RingeeAlarmMetadata>) async throws {
+    func schedule(_ alarm: RegisteredAlarm, configuration: sending AlarmManager.AlarmConfiguration<RingeeAlarmMetadata>) async throws {
+        let id = alarm.id
         if holdsSchedule { await withCheckedContinuation { waiting.append($0) } }
         if let scheduleError { throw scheduleError }
+        if let failsFixedAfter, case .fixed = alarm.schedule {
+            guard failsFixedAfter > 0 else { throw Failure() }
+            self.failsFixedAfter = failsFixedAfter - 1
+        }
         guard alarms[id] == nil else { throw Failure() }
-        put(id)
+        alarms[id] = alarm
         scheduled.append(id)
         onScheduled?()
     }
@@ -103,8 +110,8 @@ private struct Harness {
     }
 
     /// 재시도는 기본으로 끈다 (테스트가 끝날 때까지 일어나지 않는 간격).
-    func makeStore(retryDelays: [Duration] = [.seconds(600)]) -> AlarmStore {
-        AlarmStore(defaults: defaults, scheduler: scheduler, retryDelays: retryDelays)
+    func makeStore(retryDelays: [Duration] = [.seconds(600)], now: @escaping () -> Date = { .now }) -> AlarmStore {
+        AlarmStore(defaults: defaults, scheduler: scheduler, retryDelays: retryDelays, now: now)
     }
 
     func makeObservingStore() async -> AlarmStore {
@@ -894,5 +901,209 @@ struct QuickAlarmSoundReplacementTests {
         #expect(Array(harness.scheduler.alarms.keys) == [quick.id])
         #expect(store.quickAlarms.map(\.id) == [quick.id])
         #expect(store.quickAlarms.map(\.sound) == [.systemDefault])
+    }
+}
+
+// MARK: - 쉬는 날 (#82)
+
+/// 오늘보다 뒤에 처음 오는 `weekday`
+private func upcoming(_ weekday: AlarmWeekday, after days: Int = 1) -> CalendarDay {
+    var day = CalendarDay(.now).adding(days: days)
+    while day.weekday() != weekday { day = day.adding(days: 1) }
+    return day
+}
+
+@MainActor
+struct DayOffStoreTests {
+    private func fixed(_ harness: Harness) -> [Date] {
+        harness.scheduler.alarms.values.compactMap { if case .fixed(let date) = $0.schedule { date } else { nil } }.sorted()
+    }
+
+    private func commuteItem(_ label: String = "출근", _ days: Set<AlarmWeekday> = [.monday, .wednesday]) -> AlarmItem {
+        makeItem(label, weekdays: days, group: .office)
+    }
+
+    /// 쉬는 날이 걸린 요일은 매주 반복에서 빠지고, 그 요일의 다른 날짜는 고정 알람이 잇는다.
+    @Test func dayOffMovesWeekdayToBridges() async throws {
+        let item = commuteItem()
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        let off = upcoming(.wednesday)
+        try await store.setDaysOff([off])
+        #expect(harness.scheduler.alarms[item.id]?.weekdays == [.monday])
+        let dates = fixed(harness)
+        #expect(dates.count == DayOffPlan.bridgeWeeks)
+        #expect(!dates.contains(off.date(hour: 7)))
+        #expect(dates.first == off.adding(days: 7).date(hour: 7))
+        #expect(store.items == [item])
+        #expect(store.bridgeWarningDates == [dates.last])
+    }
+
+    @Test func generalAlarmIgnoresDaysOff() async throws {
+        let item = makeItem(weekdays: [.monday, .wednesday])
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        try await store.setDaysOff([upcoming(.wednesday)])
+        #expect(fixed(harness).isEmpty)
+        #expect(harness.scheduler.scheduled.isEmpty)
+    }
+
+    @Test func removingDayOffRestoresWeekly() async throws {
+        let item = commuteItem()
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        try await store.setDaysOff([upcoming(.wednesday)])
+        try await store.setDaysOff([])
+        #expect(harness.scheduler.alarms[item.id]?.weekdays == [.monday, .wednesday])
+        #expect(Set(harness.scheduler.alarms.keys) == [item.id])
+    }
+
+    /// 모든 요일이 쉬는 날이면 매주 반복은 등록하지 않는다.
+    @Test func allWeekdaysOff() async throws {
+        let item = commuteItem("출근", [.wednesday])
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        try await store.setDaysOff([upcoming(.wednesday)])
+        #expect(harness.scheduler.alarms[item.id] == nil)
+        #expect(fixed(harness).count == DayOffPlan.bridgeWeeks)
+        // 다시 앱을 켜도 매주 반복을 되살리지 않는다.
+        _ = await harness.makeObservingStore()
+        #expect(harness.scheduler.alarms[item.id] == nil)
+        #expect(fixed(harness).count == DayOffPlan.bridgeWeeks)
+    }
+
+    /// 쉬는 날이 지난 뒤 앱이 실행되면 매주 반복으로 돌아가고 남은 다리 알람은 취소한다.
+    @Test func restoresAfterDayOffPasses() async throws {
+        let item = commuteItem()
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        let off = upcoming(.wednesday)
+        try await store.setDaysOff([off])
+        let later = off.adding(days: 1).date(hour: 12)
+        let relaunched = harness.makeStore(now: { later })
+        relaunched.startObserving()
+        await wait { harness.scheduler.alarms[item.id]?.weekdays == [.monday, .wednesday] }
+        await wait { fixed(harness).allSatisfy { $0 <= later } }
+        #expect(relaunched.daysOff.isEmpty)
+    }
+
+    @Test func deleteAndDisableCancelBridges() async throws {
+        let deleted = commuteItem("삭제"), disabled = commuteItem("끄기")
+        let harness = try Harness(items: [deleted, disabled])
+        let store = await harness.makeObservingStore()
+        try await store.setDaysOff([upcoming(.wednesday)])
+        #expect(fixed(harness).count == 2 * DayOffPlan.bridgeWeeks)
+        try store.delete(deleted)
+        try await store.setEnabled(disabled, false)
+        #expect(harness.scheduler.alarms.isEmpty)
+        try await store.setEnabled(disabled, true)
+        #expect(harness.scheduler.alarms[disabled.id]?.weekdays == [.monday])
+        #expect(fixed(harness).count == DayOffPlan.bridgeWeeks)
+    }
+
+    /// 다리 알람을 취소하지 못하면 행이 남고, 나중에 다시 취소한다.
+    @Test func failedBridgeCancelKeepsRow() async throws {
+        let item = commuteItem()
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        try await store.setDaysOff([upcoming(.wednesday)])
+        harness.scheduler.cancelFails = true
+        #expect(throws: AlarmStore.StoreError.cancelFailed) { try store.delete(item) }
+        #expect(store.items == [item])
+        harness.scheduler.cancelFails = false
+        harness.scheduler.send()
+        await wait { store.items.isEmpty }
+        #expect(harness.scheduler.alarms.isEmpty)
+    }
+
+    /// 다리 알람을 다 등록하지 못하면 매주 반복을 건드리지 않고(그날 울릴 수 있다), 넣은 것은 되돌린다.
+    @Test func bridgeFailureLeavesWeeklyUntouched() async throws {
+        let item = commuteItem()
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        harness.scheduler.failsFixedAfter = 2
+        await #expect(throws: FakeAlarmScheduler.Failure.self) { try await store.setDaysOff([upcoming(.wednesday)]) }
+        #expect(Set(harness.scheduler.alarms.keys) == [item.id])
+        #expect(harness.scheduler.alarms[item.id]?.weekdays == nil) // 다시 등록하지 않았다
+        // 다음에 다시 맞출 때 성공한다.
+        harness.scheduler.failsFixedAfter = nil
+        store.refresh()
+        await wait { harness.scheduler.alarms[item.id]?.weekdays == [.monday] }
+        #expect(fixed(harness).count == DayOffPlan.bridgeWeeks)
+    }
+
+    /// 다시 켠 앱의 정리가 다리 알람을 남은 알람으로 취소하지 않는다.
+    @Test func relaunchKeepsBridges() async throws {
+        let item = commuteItem()
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        try await store.setDaysOff([upcoming(.wednesday)])
+        let before = harness.scheduler.alarms
+        let count = harness.scheduler.scheduled.count
+        let relaunched = await harness.makeObservingStore()
+        harness.scheduler.send()
+        await settle()
+        #expect(harness.scheduler.alarms == before)
+        #expect(harness.scheduler.scheduled.count == count)
+        #expect(relaunched.daysOff == store.daysOff)
+    }
+
+    @Test func replaceSoundReregistersBridges() async throws {
+        let item = commuteItem()
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        try await store.setDaysOff([upcoming(.wednesday)])
+        let before = Set(harness.scheduler.alarms.keys)
+        let dates = fixed(harness)
+        await store.replaceSound(.bell, with: .systemDefault)
+        #expect(fixed(harness) == dates)
+        #expect(Set(harness.scheduler.alarms.keys).intersection(before) == [item.id])
+        #expect(harness.scheduler.alarms[item.id]?.weekdays == [.monday])
+    }
+
+    @Test func deleteWhileRegisteringBridges() async throws {
+        let item = commuteItem()
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        harness.scheduler.holdsSchedule = true
+        let saving = Task { try? await store.setDaysOff([upcoming(.wednesday)]) }
+        await wait { harness.scheduler.waitingCount == 1 }
+        try store.delete(item)
+        harness.scheduler.holdsSchedule = false
+        harness.scheduler.release()
+        await saving.value
+        await settle()
+        #expect(harness.scheduler.alarms.isEmpty)
+        #expect(store.items.isEmpty)
+    }
+
+    /// 편집하면 새 알람이 다리 알람까지 새로 갖고, 기존 것은 모두 취소된다.
+    @Test func editMovesBridgesToNewAlarm() async throws {
+        let item = commuteItem()
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        try await store.setDaysOff([upcoming(.wednesday)])
+        var edited = item
+        edited.hour = 8
+        try await store.update(item, with: edited)
+        let id = try #require(store.items.first?.id)
+        #expect(id != item.id)
+        #expect(harness.scheduler.alarms[item.id] == nil)
+        #expect(harness.scheduler.alarms[id]?.weekdays == [.monday])
+        let dates = fixed(harness)
+        #expect(dates.count == DayOffPlan.bridgeWeeks)
+        #expect(dates.allSatisfy { Calendar.current.component(.hour, from: $0) == 8 })
+    }
+
+    /// 새로 추가한 출근 알람에도 이미 지정한 쉬는 날이 반영된다.
+    @Test func newAlarmFollowsDaysOff() async throws {
+        let existing = commuteItem()
+        let harness = try Harness(items: [existing])
+        let store = await harness.makeObservingStore()
+        try await store.setDaysOff([upcoming(.wednesday)])
+        let added = makeItem("추가", weekdays: [.monday, .wednesday], group: .office)
+        try await store.add(added)
+        #expect(harness.scheduler.alarms[added.id]?.weekdays == [.monday])
+        #expect(fixed(harness).count == 2 * DayOffPlan.bridgeWeeks)
     }
 }

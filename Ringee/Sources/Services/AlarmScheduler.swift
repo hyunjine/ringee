@@ -16,6 +16,15 @@ nonisolated struct RegisteredAlarm: Hashable, Sendable {
     let id: UUID
     var state: Alarm.State
     var schedule: Schedule
+    /// 매주 반복 알람이 울리는 요일. 반복 알람이 아니거나 알 수 없으면 nil.
+    var weekdays: Set<AlarmWeekday>?
+
+    init(id: UUID, state: Alarm.State, schedule: Schedule, weekdays: Set<AlarmWeekday>? = nil) {
+        self.id = id
+        self.state = state
+        self.schedule = schedule
+        self.weekdays = weekdays
+    }
 }
 
 extension RegisteredAlarm {
@@ -27,7 +36,11 @@ extension RegisteredAlarm {
         // 모르는 종류는 우리 알람이라고 확신할 수 없으니 타이머처럼 건드리지 않는다.
         @unknown default: .timer
         }
-        self.init(id: alarm.id, state: alarm.state, schedule: schedule)
+        var weekdays: Set<AlarmWeekday>?
+        if case .relative(let relative) = alarm.schedule, case .weekly(let days) = relative.repeats {
+            weekdays = Set(days.compactMap { day in AlarmWeekday.allCases.first { $0.localeWeekday == day } })
+        }
+        self.init(id: alarm.id, state: alarm.state, schedule: schedule, weekdays: weekdays)
     }
 }
 
@@ -37,7 +50,8 @@ protocol AlarmScheduling: AnyObject {
     var authorizationState: AlarmManager.AuthorizationState { get }
     func requestAuthorization() async throws -> AlarmManager.AuthorizationState
     /// 이미 등록된 ID 로 다시 등록하면 에러를 던진다.
-    func schedule(id: UUID, configuration: sending AlarmManager.AlarmConfiguration<RingeeAlarmMetadata>) async throws
+    /// `alarm` 은 `configuration` 으로 등록될 알람의 ID · 일정이다 (AlarmKit 설정은 값을 읽을 수 없어 따로 넘긴다).
+    func schedule(_ alarm: RegisteredAlarm, configuration: sending AlarmManager.AlarmConfiguration<RingeeAlarmMetadata>) async throws
     /// 등록되지 않은 ID 면 에러를 던진다.
     func cancel(id: UUID) throws
     /// 울리는 소리를 끈다.
@@ -58,8 +72,8 @@ final class AlarmKitAlarmScheduler: AlarmScheduling {
         try await AlarmManager.shared.requestAuthorization()
     }
 
-    func schedule(id: UUID, configuration: sending AlarmManager.AlarmConfiguration<RingeeAlarmMetadata>) async throws {
-        _ = try await AlarmManager.shared.schedule(id: id, configuration: configuration)
+    func schedule(_ alarm: RegisteredAlarm, configuration: sending AlarmManager.AlarmConfiguration<RingeeAlarmMetadata>) async throws {
+        _ = try await AlarmManager.shared.schedule(id: alarm.id, configuration: configuration)
     }
 
     func cancel(id: UUID) throws {
