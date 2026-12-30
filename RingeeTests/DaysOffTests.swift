@@ -53,6 +53,23 @@ struct CalendarDayTests {
         #expect(may.title == "2027년 5월")
         #expect(CalendarMonth(year: 2028, month: 2).lastDay == day(2, 29, 2028))
     }
+
+    /// 달력 높이를 6주로 고정하므로 어느 달도 그보다 길지 않아야 한다.
+    @Test func monthsFitSixWeeks() {
+        let counts = Set((0..<240).map { CalendarMonth(year: 2026, month: 1).adding(months: $0).weeks(calendar: seoul).count })
+        #expect(counts == [4, 5, 6]) // 2026년 2월은 4주
+        #expect(counts.max() == CalendarMonth.maxWeeks)
+    }
+
+    /// 지정한 날 목록은 올해가 아닐 때만 연도를 붙인다.
+    @Test func textShowsOtherYears() {
+        let next = CalendarDay(year: 2027, month: 1, day: 1), this = CalendarDay(year: 2026, month: 12, day: 31)
+        #expect(next.text(currentYear: 2026, calendar: seoul) == "2027년 1월 1일 (금)")
+        #expect(next.text(currentYear: 2027, calendar: seoul) == "1월 1일 (금)")
+        #expect(next.spokenText(currentYear: 2026, calendar: seoul) == "2027년 1월 1일 금요일")
+        #expect(this.spokenText(currentYear: 2026, calendar: seoul) == "12월 31일 목요일")
+        #expect([next, this].sorted() == [this, next])
+    }
 }
 
 struct DayOffPlanTests {
