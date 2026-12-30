@@ -12,3 +12,6 @@ DerivedData/
 Derived/
 .build/
 Tuist/.build/
+
+# 로컬 인증키 (공휴일 API 등). 커밋하지 않는다.
+Ringee/Resources/Secrets.plist

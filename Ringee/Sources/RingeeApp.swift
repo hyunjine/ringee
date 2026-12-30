@@ -5,6 +5,8 @@ struct RingeeApp: App {
     @State private var store = AlarmStore()
     @State private var cookingStore = Self.makeCookingStore()
     @State private var customSounds = CustomSoundStore()
+    @State private var holidays = HolidayStore()
+    @State private var reminder = DayOffReminderStore()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -13,9 +15,20 @@ struct RingeeApp: App {
                 .environment(store)
                 .environment(cookingStore)
                 .environment(customSounds)
+                .environment(holidays)
+                .environment(reminder)
                 .task { store.startObserving() }
+                .task {
+                    reminder.attach()
+                    await reminder.refresh()
+                }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { store.refresh() }
+                    guard phase == .active else { return }
+                    store.refresh()
+                    Task { await reminder.refresh() }
+                }
+                .onChange(of: store.bridgeWarningDates, initial: true) { _, dates in
+                    Task { await reminder.setBridgeWarnings(dates) }
                 }
         }
     }
@@ -42,6 +55,8 @@ private struct RootTabView: View {
         #endif
     }
 
+    @Environment(DayOffReminderStore.self) private var reminder
+
     private var tabs: some View {
         TabView(selection: $selection) {
             Tab("알람", systemImage: "alarm.fill", value: 0) {
@@ -50,6 +65,10 @@ private struct RootTabView: View {
             Tab("요리", systemImage: "frying.pan.fill", value: 1) {
                 CookingListView()
             }
+        }
+        // 말일 알림을 누르면 알람 탭에서 쉬는 날 시트를 연다.
+        .onChange(of: reminder.requestedMonth, initial: true) { _, month in
+            if month != nil { selection = 0 }
         }
     }
 }

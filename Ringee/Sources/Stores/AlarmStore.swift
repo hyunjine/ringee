@@ -10,11 +10,14 @@ final class AlarmStore {
         case notAuthorized
         /// 취소하지 못해 AlarmKit 에 아직 등록되어 있다.
         case cancelFailed
+        /// 울리는 중이거나 다시 알림을 기다리는 알람이 있어 쉬는 날을 아직 반영하지 못했다 (#82).
+        case alarmActive
 
         var errorDescription: String? {
             switch self {
             case .notAuthorized: "알람 권한이 없습니다. 설정에서 알람 권한을 허용해 주세요."
             case .cancelFailed: "알람이 아직 등록되어 있어 울릴 수 있습니다. 목록에 남겨 두고 다시 시도합니다."
+            case .alarmActive: "울리는 중이거나 다시 알림을 기다리는 알람이 있어 아직 반영하지 못했습니다."
             }
         }
     }
@@ -27,7 +30,26 @@ final class AlarmStore {
         case disable
     }
 
+    /// 쉬는 날이 걸린 요일을 잇는 고정 알람 하나 (#82). `DayOffPlan` 참고.
+    nonisolated struct BridgeAlarm: Codable, Hashable, Sendable {
+        let id: UUID
+        let fireDate: Date
+        /// 그 요일의 마지막 다리 알람이라 "앱을 열어 주세요" 안내를 붙였는지
+        let isLast: Bool
+    }
+
+    /// AlarmKit 에 등록할 내용. `schedule` · `weekdays` 는 `configuration` 에 들어 있는 일정과 같다.
+    private struct Registration: Sendable {
+        let schedule: RegisteredAlarm.Schedule
+        var weekdays: Set<AlarmWeekday>?
+        let configuration: @Sendable () -> AlarmManager.AlarmConfiguration<RingeeAlarmMetadata>
+    }
+
     private(set) var items: [AlarmItem] = []
+    /// 출근 알람이 울리지 않는 날 (#82). 오늘부터의 날짜만 남긴다.
+    private(set) var daysOff: Set<CalendarDay> = []
+    /// 요일마다 마지막 다리 알람이 울리는 시점. 이 뒤로는 앱이 열려야 그 요일 알람이 울린다.
+    private(set) var bridgeWarningDates: [Date] = []
     /// 아직 끝나지 않은 빠른 알람 (울릴 순서, #67). `items` 와 따로 저장하고, 울림을 끝내거나 끄면 지운다.
     /// 울리는 중 · 다시 알림을 기다리는 중에도 남겨 취소할 수 있게 한다.
     private(set) var quickAlarms: [QuickAlarm] = []
@@ -49,6 +71,17 @@ final class AlarmStore {
     private let quickAlarmsKey = "ringee.quickAlarms"
     private let quickAlarmSoundKey = "ringee.quickAlarmSound"
     private let pendingCancellationsKey = "ringee.pendingCancellations"
+    private let daysOffKey = "ringee.daysOff"
+    private let bridgesKey = "ringee.bridgeAlarms"
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let calendar: Calendar
+    /// 알람 ID → 그 알람의 다리 알람. 등록 전에 먼저 넣고 저장해, 정리가 남은 알람으로 보지 않게 한다.
+    @ObservationIgnored private var bridges: [UUID: [BridgeAlarm]] = [:]
+    /// 매주 반복 요일을 이 값으로 다시 등록해 봤다. AlarmKit 이 다른 요일을 돌려줘도 같은 등록을 되풀이하지 않는다.
+    @ObservationIgnored private var weeklyAttempts: [UUID: Set<AlarmWeekday>] = [:]
+    /// 울리는 중이거나 다시 알림을 기다려서 매주 반복 요일을 아직 바꾸지 못한 알람. 끝나면 다시 맞춘다.
+    @ObservationIgnored private var deferredIDs: Set<UUID> = []
+    @ObservationIgnored private var reconcileTask: Task<(any Error)?, Never>?
 
     /// 저장된 알람 (AlarmKit 에 아직 남아 있는지와 상관없이)
     private var savedItems: [UUID: AlarmItem] = [:]
@@ -85,9 +118,13 @@ final class AlarmStore {
     init(
         defaults: UserDefaults = .standard,
         scheduler: (any AlarmScheduling)? = nil,
-        retryDelays: [Duration] = [.seconds(1), .seconds(5), .seconds(15), .seconds(60)]
+        retryDelays: [Duration] = [.seconds(1), .seconds(5), .seconds(15), .seconds(60)],
+        calendar: Calendar = .current,
+        now: @escaping () -> Date = { .now }
     ) {
         let scheduler = scheduler ?? AlarmKitAlarmScheduler()
+        self.now = now
+        self.calendar = calendar
         self.defaults = defaults
         self.scheduler = scheduler
         self.retryDelays = retryDelays
@@ -107,6 +144,7 @@ final class AlarmStore {
         loadQuickAlarms()
         loadQuickAlarmSound()
         loadPendingCancellations()
+        loadDaysOff()
         if let alarms = try? scheduler.registeredAlarms() {
             sync(with: alarms)
         } else {
@@ -126,13 +164,14 @@ final class AlarmStore {
         observationTasks.append(Task { [weak self] in
             // 예전 데이터에서 정한 출근 요일을 알람에 반영한 뒤, 빠진 알람을 다시 등록한다.
             do { try await self?.applyCommuteSchedule() } catch { self?.reportBackgroundFailure(error) }
-            await self?.restoreMissingAlarms()
+            await self?.reconcileRegistrations()
         })
         observationTasks.append(Task { [weak self] in
             guard let updates = self?.scheduler.alarmUpdates() else { return }
             for await alarms in updates {
                 self?.sync(with: alarms)
                 self?.cancelUnwantedAlarms()
+                self?.resumeDeferredAlarms(in: alarms)
             }
         })
         observationTasks.append(Task { [weak self] in
@@ -148,6 +187,115 @@ final class AlarmStore {
         guard !observationTasks.isEmpty, let alarms = try? scheduler.registeredAlarms() else { return }
         sync(with: alarms)
         cancelUnwantedAlarms()
+        // 쉬는 날이 지났으면 그 요일을 매주 반복으로 되돌린다.
+        Task { await reconcileRegistrations() }
+    }
+
+    // MARK: - 쉬는 날 (#82)
+
+    /// 쉬는 날을 바꿔 저장하고 출근 알람 등록에 반영한다. 지난 날짜는 버린다.
+    /// 반영하지 못한 알람이 있으면 저장은 그대로 두고 첫 오류를 던진다 (그 알람은 쉬는 날에도 울릴 수 있다).
+    /// 울리는 중이거나 다시 알림을 기다리는 알람은 끊지 않고, `StoreError.alarmActive` 를 던진 뒤 끝나면 반영한다.
+    func setDaysOff(_ days: Set<CalendarDay>) async throws {
+        let today = CalendarDay(now(), calendar: calendar)
+        daysOff = days.filter { $0 >= today }
+        #if DEBUG
+        if Self.usesSampleData { return }
+        #endif
+        persistDaysOff()
+        if let error = await reconcileRegistrations() { throw error }
+        if !deferredIDs.isEmpty { throw StoreError.alarmActive }
+    }
+
+    /// 울림이나 다시 알림이 끝난 알람의 미뤄 둔 등록을 맞춘다.
+    private func resumeDeferredAlarms(in alarms: [RegisteredAlarm]) {
+        let active = Set(alarms.filter { $0.state != .scheduled }.map(\.id))
+        guard !deferredIDs.isSubset(of: active) else { return }
+        deferredIDs.formIntersection(active)
+        Task { await reconcileRegistrations() }
+    }
+
+    /// `item` 을 AlarmKit 에 어떻게 등록할지. 쉬는 날은 출근 알람에만 반영한다.
+    private func plan(for item: AlarmItem) -> DayOffPlan {
+        let weekdays = Set(AlarmWeekday.effectiveDays(for: item.weekdays))
+        guard item.group.isCommute, !daysOff.isEmpty else { return .weekly(weekdays) }
+        return .make(hour: item.hour, minute: item.minute, weekdays: weekdays, daysOff: daysOff, now: now(), calendar: calendar)
+    }
+
+    /// 등록된 상태가 `plan(for:)` 과 다른지 (빠진 알람 · 요일이 다른 매주 반복 · 빠지거나 남은 다리 알람).
+    /// 울리는 중이거나 다시 알림을 기다리는 매주 반복 알람은 `schedule` 이 끝난 뒤로 미룬다.
+    private func needsRegistration(_ item: AlarmItem) -> Bool {
+        guard let alarms = try? scheduler.registeredAlarms() else { return false }
+        let plan = plan(for: item)
+        let registered = Dictionary(alarms.map { ($0.id, $0) }) { $1 }
+        if let current = registered[item.id] {
+            if current.state == .scheduled {
+                if plan.weeklyDays.isEmpty { return true }
+                if !weeklyMatches(current, item, plan), weeklyAttempts[item.id] != plan.weeklyDays { return true }
+            } else if plan.weeklyDays.isEmpty || !weeklyMatches(current, item, plan) {
+                return true // `schedule` 이 끝난 뒤에 맞추도록 미룬다.
+            }
+        } else if !plan.weeklyDays.isEmpty {
+            return true
+        }
+        let existing = bridges[item.id] ?? []
+        for date in plan.fixedDates {
+            guard let bridge = existing.first(where: { $0.fireDate == date && $0.isLast == plan.lastDates.contains(date) }),
+                  registered[bridge.id] != nil
+            else { return true }
+        }
+        return existing.contains {
+            !isActive($0, registered[$0.id])
+                && (!plan.fixedDates.contains($0.fireDate) || $0.isLast != plan.lastDates.contains($0.fireDate))
+        }
+    }
+
+    /// 다리 알람이 AlarmKit 에 남아 울리는 중이거나 다시 알림을 기다리는지 (울릴 시점이 막 된 경우 포함).
+    private func isActive(_ bridge: BridgeAlarm, _ registered: RegisteredAlarm?) -> Bool {
+        guard let registered else { return false }
+        return registered.state != .scheduled || bridge.fireDate <= now()
+    }
+
+    /// 저장된 알람의 등록을 지금의 쉬는 날 · 시각에 맞춘다. 저장돼 있지만 AlarmKit 에 없는 알람도 다시 등록한다.
+    /// 사용자가 꺼 둔 알람 · 요일이 없는 출근 하위 그룹의 알람 · "반복 안 함" 알람은 등록하지 않는다
+    /// (울린 "반복 안 함" 알람은 `sync` 에서 꺼진다). 한 번에 하나씩만 돈다.
+    /// - Returns: 맞추지 못한 알람이 있으면 첫 오류
+    @discardableResult
+    private func reconcileRegistrations() async -> (any Error)? {
+        let previous = reconcileTask
+        let task = Task { [self] () -> (any Error)? in
+            _ = await previous?.value
+            return await runReconcile()
+        }
+        reconcileTask = task
+        let result = await task.value
+        if reconcileTask == task { reconcileTask = nil }
+        return result
+    }
+
+    private func runReconcile() async -> (any Error)? {
+        let today = CalendarDay(now(), calendar: calendar)
+        if daysOff.contains(where: { $0 < today }) {
+            daysOff = daysOff.filter { $0 >= today }
+            persistDaysOff()
+        }
+        guard scheduler.authorizationState == .authorized else { return nil }
+        deferredIDs = []
+        var firstError: (any Error)?
+        for id in Array(savedItems.keys) {
+            // 앞의 알람을 등록하는 사이 삭제 · 끄기가 있었을 수 있으니 매번 다시 확인한다.
+            guard let item = savedItems[id], rings(item), !item.isOneTime,
+                  pendingCancellations[id] == nil, !registeringIDs.contains(id), needsRegistration(item)
+            else { continue }
+            do {
+                try await schedule(item, token: beginRegistration(id), force: false)
+            } catch {
+                reportBackgroundFailure(error)
+                if firstError == nil { firstError = error }
+            }
+        }
+        cancelUnwantedAlarms()
+        return firstError
     }
 
     // MARK: - Commute schedule
@@ -254,7 +402,7 @@ final class AlarmStore {
             try await register(stored)
         } else {
             revokeRegistration(stored.id)
-            guard cancelAndConfirm(stored.id) else { throw keepForRetry(stored.id, .disable) }
+            guard cancelAllAndConfirm(stored.id) else { throw keepForRetry(stored.id, .disable) }
             setPendingCancellation(nil, for: stored.id)
             savedItems[stored.id] = stored
             refreshItems()
@@ -267,7 +415,7 @@ final class AlarmStore {
     func delete(_ item: AlarmItem) throws {
         revokeRegistration(item.id)
         replacements[item.id] = nil
-        guard cancelAndConfirm(item.id) else { throw keepForRetry(item.id, .delete) }
+        guard cancelAllAndConfirm(item.id) else { throw keepForRetry(item.id, .delete) }
         setPendingCancellation(nil, for: item.id)
         savedItems[item.id] = nil
         refreshItems()
@@ -294,10 +442,11 @@ final class AlarmStore {
         for id in affected.map(\.id) {
             // 앞의 알람을 등록하는 사이 삭제 · 끄기가 있었을 수 있으니 매번 다시 확인한다.
             guard let item = savedItems[id], rings(item), pendingCancellations[id] == nil,
-                  registeringIDs.contains(id) || isRegistered(id)
+                  registeringIDs.contains(id) || isRegistered(id) || bridges[id] != nil
             else { continue }
             do {
-                try await schedule(item, token: beginRegistration(id))
+                // 다리 알람도 새 사운드로 다시 등록한다.
+                try await schedule(item, token: beginRegistration(id), replacingBridges: true)
             } catch {
                 reportBackgroundFailure(error)
             }
@@ -327,9 +476,7 @@ final class AlarmStore {
             registeringQuickAlarms[alarm.id] = alarm
             persistQuickAlarms()
             unconfirmedQuickIDs.insert(alarm.id)
-            _ = try await runRegistration(alarm.id, token: token) {
-                Self.configuration(for: alarm)
-            } onCancelFailure: { [self] in
+            _ = try await runRegistration(alarm.id, token: token, Self.registration(for: alarm)) { [self] in
                 quickAlarms = QuickAlarm.sorted(quickAlarms + [alarm])
                 setPendingCancellation(.delete, for: alarm.id)
             }
@@ -408,9 +555,7 @@ final class AlarmStore {
         defer { replacementQuickIDs.remove(updated.id) }
         let token = beginRegistration(updated.id)
         do {
-            _ = try await runRegistration(updated.id, token: token) {
-                Self.configuration(for: updated)
-            } onCancelFailure: {}
+            _ = try await runRegistration(updated.id, token: token, Self.registration(for: updated)) {}
         } catch {
             unconfirmedQuickIDs.remove(updated.id)
             return // 기존 알람이 그대로 울린다.
@@ -471,7 +616,7 @@ final class AlarmStore {
     private func runRegistration(
         _ id: UUID,
         token: UUID,
-        configuration: @escaping @Sendable () -> AlarmManager.AlarmConfiguration<RingeeAlarmMetadata>,
+        _ registration: Registration,
         onCancelFailure: @escaping () -> Void
     ) async throws -> Bool {
         while let running = registrationTasks[id] { _ = await running.result }
@@ -487,7 +632,10 @@ final class AlarmStore {
             var failure: (any Error)?
             sessionIDs.insert(id)
             do {
-                try await scheduler.schedule(id: id, configuration: configuration())
+                try await scheduler.schedule(
+                    RegisteredAlarm(id: id, state: .scheduled, schedule: registration.schedule, weekdays: registration.weekdays),
+                    configuration: registration.configuration()
+                )
             } catch {
                 failure = error
             }
@@ -508,11 +656,15 @@ final class AlarmStore {
         return try await task.value
     }
 
-    /// 저장된 알람을 AlarmKit 에 등록한다.
-    private func schedule(_ item: AlarmItem, token: UUID) async throws {
-        _ = try await runRegistration(item.id, token: token) {
-            Self.configuration(for: item)
-        } onCancelFailure: { [self] in
+    /// 저장된 알람을 AlarmKit 에 등록한다. 쉬는 날이 걸린 출근 알람은 `DayOffPlan` 대로 다리 알람까지 맞춘다 (#82).
+    ///
+    /// 순서는 다리 알람 등록 → 매주 반복 → 필요 없어진 다리 알람 취소다. 중간에 멈춰도 울려야 할 날이 비지 않는다
+    /// (잠깐 겹칠 수는 있다). 다리 알람을 하나라도 등록하지 못하면 이번에 넣은 것을 되돌리고 매주 반복은 건드리지 않는다.
+    /// - Parameters:
+    ///   - replacingBridges: 사운드처럼 알람 설정이 바뀌어 다리 알람을 모두 새로 등록해야 하는지
+    ///   - force: false 면 매주 반복이 이미 맞게 등록돼 있을 때 다시 등록하지 않는다
+    private func schedule(_ item: AlarmItem, token: UUID, replacingBridges: Bool = false, force: Bool = true) async throws {
+        let onCancelFailure = { [self] in
             if savedItems[item.id] == nil {
                 savedItems[item.id] = item
                 setPendingCancellation(.delete, for: item.id)
@@ -523,6 +675,119 @@ final class AlarmStore {
             refreshItems()
             persist()
         }
+        if item.isOneTime {
+            let registration = Self.registration(for: item, weekdays: [], now: now(), calendar: calendar)
+            _ = try await runRegistration(item.id, token: token, registration, onCancelFailure: onCancelFailure)
+            return
+        }
+
+        let plan = plan(for: item)
+        let existing = bridges[item.id] ?? []
+        let kept = replacingBridges ? [] : existing.filter {
+            plan.fixedDates.contains($0.fireDate) && $0.isLast == plan.lastDates.contains($0.fireDate)
+        }
+        let obsolete = existing.filter { !kept.contains($0) }
+        var added: [BridgeAlarm] = []
+        do {
+            let registered = Set(((try? scheduler.registeredAlarms()) ?? []).map(\.id))
+            for date in plan.fixedDates {
+                var bridge = kept.first { $0.fireDate == date }
+                if let bridge, registered.contains(bridge.id) || registeringIDs.contains(bridge.id) { continue }
+                if bridge == nil {
+                    let new = BridgeAlarm(id: UUID(), fireDate: date, isLast: plan.lastDates.contains(date))
+                    bridges[item.id, default: []].append(new)
+                    persistBridges()
+                    added.append(new)
+                    bridge = new
+                }
+                guard let bridge else { continue }
+                _ = try await runRegistration(
+                    bridge.id,
+                    token: beginRegistration(bridge.id),
+                    Self.registration(forBridge: item, date: bridge.fireDate, isLast: bridge.isLast)
+                ) {}
+                // 그 사이 삭제하거나 껐으면 그쪽이 다리 알람까지 정리했다.
+                guard registrationTokens[item.id] == token else { return }
+            }
+        } catch {
+            for bridge in added {
+                bridges[item.id]?.removeAll { $0.id == bridge.id }
+                revokeRegistration(bridge.id)
+                // 취소하지 못해도 더는 필요한 알람이 아니라서 `cancelUnwantedAlarms` 가 다시 취소한다.
+                if !cancelAndConfirm(bridge.id) { scheduleRetry() }
+            }
+            persistBridges()
+            endRegistration(item.id, token: token)
+            throw error
+        }
+
+        guard registrationTokens[item.id] == token else { return }
+        if !force, let current = registeredAlarm(item.id), current.state != .scheduled,
+           plan.weeklyDays.isEmpty || !weeklyMatches(current, item, plan) {
+            // 지금 바꾸면 울림이나 다시 알림이 끊긴다. 끝난 뒤에 맞추고, 그때까지 다리 알람도 취소하지 않는다.
+            deferredIDs.insert(item.id)
+            endRegistration(item.id, token: token)
+            return
+        }
+        if plan.weeklyDays.isEmpty {
+            // 모든 요일을 다리 알람이 잇는다. 매주 반복은 등록하지 않는다.
+            endRegistration(item.id, token: token)
+            if registeredAlarm(item.id)?.state == .scheduled, !cancelAndConfirm(item.id) {
+                scheduleRetry()
+                throw StoreError.cancelFailed
+            }
+        } else if force || needsWeeklyRegistration(item, plan) {
+            weeklyAttempts[item.id] = plan.weeklyDays
+            let registration = Self.registration(for: item, weekdays: plan.weeklyDays, now: now(), calendar: calendar)
+            guard try await runRegistration(item.id, token: token, registration, onCancelFailure: onCancelFailure) else { return }
+        } else {
+            endRegistration(item.id, token: token)
+        }
+
+        for bridge in obsolete {
+            let current = registeredAlarm(bridge.id)
+            // 울리는 중이거나 다시 알림을 기다리면 그대로 끝나게 둔다. 그 사이 알람을 끄거나 지우면 함께 취소되도록 계속 기억한다.
+            if isActive(bridge, current) { continue }
+            bridges[item.id]?.removeAll { $0.id == bridge.id }
+            guard current != nil else { continue }
+            revokeRegistration(bridge.id)
+            if !cancelAndConfirm(bridge.id) { scheduleRetry() }
+        }
+        if bridges[item.id]?.isEmpty == true { bridges[item.id] = nil }
+        persistBridges()
+    }
+
+    /// 매주 반복 알람을 `plan` 의 요일로 (다시) 등록해야 하는지
+    private func needsWeeklyRegistration(_ item: AlarmItem, _ plan: DayOffPlan) -> Bool {
+        guard let current = registeredAlarm(item.id) else { return true }
+        return current.state == .scheduled && !weeklyMatches(current, item, plan)
+    }
+
+    /// 등록된 매주 반복 알람의 요일이 `plan` 과 같은지. AlarmKit 이 요일을 알려 주지 않으면
+    /// 이번 실행에서 마지막으로 등록한 요일(없으면 알람의 요일 전체)로 본다.
+    private func weeklyMatches(_ current: RegisteredAlarm, _ item: AlarmItem, _ plan: DayOffPlan) -> Bool {
+        let days = current.weekdays ?? weeklyAttempts[item.id] ?? Set(AlarmWeekday.effectiveDays(for: item.weekdays))
+        return days == plan.weeklyDays
+    }
+
+    private func registeredAlarm(_ id: UUID) -> RegisteredAlarm? {
+        ((try? scheduler.registeredAlarms()) ?? []).first { $0.id == id }
+    }
+
+    /// 알람과 그 다리 알람을 모두 취소하고 정말 사라졌는지 확인한다. 하나라도 남으면 false.
+    private func cancelAllAndConfirm(_ id: UUID) -> Bool {
+        var isCancelled = cancelAndConfirm(id)
+        for bridge in bridges[id] ?? [] {
+            revokeRegistration(bridge.id)
+            if cancelAndConfirm(bridge.id) {
+                bridges[id]?.removeAll { $0.id == bridge.id }
+            } else {
+                isCancelled = false
+            }
+        }
+        if bridges[id]?.isEmpty == true { bridges[id] = nil }
+        persistBridges()
+        return isCancelled
     }
 
     // MARK: - 취소 (#72)
@@ -573,7 +838,7 @@ final class AlarmStore {
         else { return pendingCancellations.isEmpty }
         var isDone = true
         for (id, kind) in pendingCancellations {
-            guard cancelAndConfirm(id) else {
+            guard cancelAllAndConfirm(id) else {
                 isDone = false
                 continue
             }
@@ -596,7 +861,9 @@ final class AlarmStore {
                 // 등록은 끝났지만 아직 목록에 넣기 전인 빠른 알람
                 .union(registeringQuickAlarms.keys)
                 .union(replacementQuickIDs)
-                .union(pendingCancellations.keys),
+                .union(pendingCancellations.keys)
+                // 울리는 알람의 다리 알람 (#82). 끄거나 지운 알람의 다리 알람은 남은 알람으로 취소된다.
+                .union(bridges.filter { savedItems[$0.key].map(rings) == true }.values.joined().map(\.id)),
             registeringIDs: registeringIDs,
             ownedIDs: isStorageTrusted ? nil : sessionIDs,
             now: .now
@@ -692,7 +959,7 @@ final class AlarmStore {
             do {
                 if days.isEmpty {
                     revokeRegistration(id)
-                    if !cancelAndConfirm(id) {
+                    if !cancelAllAndConfirm(id) {
                         // 켜진 채로 두어도 `rings` 가 false 라 `cancelUnwantedAlarms` 가 다시 취소한다.
                         scheduleRetry()
                         throw StoreError.cancelFailed
@@ -703,7 +970,8 @@ final class AlarmStore {
                     var rescheduled = item
                     rescheduled.weekdays = days
                     try await update(item, with: rescheduled)
-                } else if item.isEnabled, !registeringIDs.contains(id), !isRegistered(id) {
+                } else if item.isEnabled, !registeringIDs.contains(id), !isRegistered(id), bridges[id] == nil {
+                    // 다리 알람이 있는 알람은 `reconcileRegistrations` 가 다시 알림을 끊지 않고 맞춘다.
                     try await register(item)
                 }
             } catch {
@@ -711,25 +979,6 @@ final class AlarmStore {
             }
         }
         if let firstError { throw firstError }
-    }
-
-    /// 저장된 알람 ID 만 본다 (요리 타이머 실행은 다시 등록하지 않는다).
-    /// 저장돼 있지만 AlarmKit 에 없는 알람(예: 예전 버전의 한 번만 울리는 알람이 울리고 사라진 경우)을 다시 등록한다.
-    /// 사용자가 꺼 둔 알람 · 요일이 없는 출근 하위 그룹의 알람 · "반복 안 함" 알람은 등록하지 않는다
-    /// (울린 "반복 안 함" 알람은 `sync` 에서 꺼진다).
-    private func restoreMissingAlarms() async {
-        guard scheduler.authorizationState == .authorized else { return }
-        for id in Array(savedItems.keys) {
-            // 앞의 알람을 등록하는 사이 삭제 · 끄기가 있었을 수 있으니 매번 다시 확인한다.
-            guard let item = savedItems[id], rings(item), !item.isOneTime,
-                  pendingCancellations[id] == nil, !registeringIDs.contains(id), !isRegistered(id)
-            else { continue }
-            do {
-                try await schedule(item, token: beginRegistration(id))
-            } catch {
-                reportBackgroundFailure(error)
-            }
-        }
     }
 
     /// AlarmKit 에 등록하고 로컬 목록에 저장한다. 반복 요일이 있으면 매주 반복, "반복 안 함" 이면 다음에 오는 그 시각에 한 번.
@@ -745,7 +994,7 @@ final class AlarmStore {
             savedItems[item.id] = item
             refreshItems()
             persist()
-            if !cancelAndConfirm(item.id) {
+            if !cancelAllAndConfirm(item.id) {
                 scheduleRetry()
                 throw StoreError.cancelFailed
             }
@@ -777,27 +1026,56 @@ final class AlarmStore {
         }
     }
 
-    /// 알람 하나에 해당하는 AlarmKit 설정.
+    /// 알람 하나의 등록 내용.
     /// "반복 안 함" 일반 알람은 다음에 오는 그 시각에 한 번만 울리고(울린 뒤 AlarmKit 에서 사라진다),
-    /// 그 외에는 반복 요일(없으면 7일 모두)로 매주 반복해 울린 뒤에도 남는다.
-    private nonisolated static func configuration(for item: AlarmItem) -> AlarmManager.AlarmConfiguration<RingeeAlarmMetadata> {
-        let schedule: Alarm.Schedule = item.isOneTime
-            ? .fixed(item.nextOccurrence(after: .now))
-            : .relative(.init(
-                time: .init(hour: item.hour, minute: item.minute),
-                repeats: .weekly(AlarmWeekday.effectiveDays(for: item.weekdays).map(\.localeWeekday))
-            ))
-        return configuration(
-            schedule: schedule,
-            title: item.label,
-            snoozeMinutes: item.snoozeEnabled ? item.snoozeMinutes : nil,
-            sound: item.sound
-        )
+    /// 그 외에는 `weekdays` 로 매주 반복해 울린 뒤에도 남는다.
+    private nonisolated static func registration(
+        for item: AlarmItem,
+        weekdays: Set<AlarmWeekday>,
+        now: Date,
+        calendar: Calendar
+    ) -> Registration {
+        let snoozeMinutes = item.snoozeEnabled ? item.snoozeMinutes : nil
+        if item.isOneTime {
+            let date = item.nextOccurrence(after: now, calendar: calendar)
+            return Registration(schedule: .fixed(date)) {
+                configuration(schedule: .fixed(date), title: item.label, snoozeMinutes: snoozeMinutes, sound: item.sound)
+            }
+        }
+        let days = weekdays.sorted()
+        return Registration(schedule: .repeating, weekdays: weekdays) {
+            configuration(
+                schedule: .relative(.init(time: .init(hour: item.hour, minute: item.minute), repeats: .weekly(days.map(\.localeWeekday)))),
+                title: item.label,
+                snoozeMinutes: snoozeMinutes,
+                sound: item.sound
+            )
+        }
     }
 
-    /// 빠른 알람의 AlarmKit 설정. 초까지 포함한 시점에 등록할 때의 사운드로 울리고, "다시 알림" 을 누르면 5분 뒤 다시 울린다.
-    private nonisolated static func configuration(for alarm: QuickAlarm) -> AlarmManager.AlarmConfiguration<RingeeAlarmMetadata> {
-        configuration(schedule: .fixed(alarm.fireDate), title: QuickAlarm.title, snoozeMinutes: QuickAlarm.snoozeMinutes, sound: alarm.sound)
+    /// 다리 알람의 등록 내용. 알람과 같은 레이블 · 다시 알림 · 사운드로 `date` 에 한 번 울린다.
+    /// 그 요일의 마지막 다리 알람은 이 뒤로 앱을 열어야 울린다는 안내를 제목에 붙인다.
+    private nonisolated static func registration(forBridge item: AlarmItem, date: Date, isLast: Bool) -> Registration {
+        Registration(schedule: .fixed(date)) {
+            configuration(
+                schedule: .fixed(date),
+                title: isLast ? bridgeWarningTitle(label: item.label) : item.label,
+                snoozeMinutes: item.snoozeEnabled ? item.snoozeMinutes : nil,
+                sound: item.sound
+            )
+        }
+    }
+
+    /// 마지막 다리 알람이 울릴 때 보이는 제목
+    nonisolated static func bridgeWarningTitle(label: String) -> String {
+        "링링을 열어 주세요 · \(label)"
+    }
+
+    /// 빠른 알람의 등록 내용. 초까지 포함한 시점에 등록할 때의 사운드로 울리고, "다시 알림" 을 누르면 5분 뒤 다시 울린다.
+    private nonisolated static func registration(for alarm: QuickAlarm) -> Registration {
+        Registration(schedule: .fixed(alarm.fireDate)) {
+            configuration(schedule: .fixed(alarm.fireDate), title: QuickAlarm.title, snoozeMinutes: QuickAlarm.snoozeMinutes, sound: alarm.sound)
+        }
     }
 
     /// `snoozeMinutes` 가 nil 이면 다시 알림 없이 울린다.
@@ -968,6 +1246,31 @@ final class AlarmStore {
         defaults.set(data, forKey: quickAlarmsKey)
     }
 
+    private func loadDaysOff() {
+        if let data = defaults.data(forKey: daysOffKey), let decoded = try? JSONDecoder().decode(Set<CalendarDay>.self, from: data) {
+            let today = CalendarDay(now(), calendar: calendar)
+            daysOff = decoded.filter { $0 >= today }
+        }
+        if let data = defaults.data(forKey: bridgesKey), let decoded = try? JSONDecoder().decode([UUID: [BridgeAlarm]].self, from: data) {
+            bridges = decoded
+            updateBridgeWarningDates()
+        }
+    }
+
+    private func persistDaysOff() {
+        defaults.set(try? JSONEncoder().encode(daysOff), forKey: daysOffKey)
+    }
+
+    private func persistBridges() {
+        defaults.set(try? JSONEncoder().encode(bridges), forKey: bridgesKey)
+        updateBridgeWarningDates()
+    }
+
+    private func updateBridgeWarningDates() {
+        let dates = bridges.values.joined().filter(\.isLast).map(\.fireDate).sorted()
+        if bridgeWarningDates != dates { bridgeWarningDates = dates }
+    }
+
     private func loadPendingCancellations() {
         guard let data = defaults.data(forKey: pendingCancellationsKey),
               let decoded = try? JSONDecoder().decode([UUID: PendingCancellation].self, from: data)
@@ -1036,6 +1339,7 @@ final class AlarmStore {
         savedItems = Dictionary(uniqueKeysWithValues: samples.map { ($0.id, $0) })
         commuteSchedule = CommuteSchedule(office: [.monday, .tuesday, .thursday])
         quickAlarms = [QuickAlarm(minutes: 10, after: .now)]
+        daysOff = [CalendarDay(.now).adding(days: 1)]
         refreshItems()
     }
     #endif
