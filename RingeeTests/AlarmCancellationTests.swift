@@ -1106,4 +1106,82 @@ struct DayOffStoreTests {
         #expect(harness.scheduler.alarms[added.id]?.weekdays == [.monday])
         #expect(fixed(harness).count == 2 * DayOffPlan.bridgeWeeks)
     }
+
+    // MARK: 울리는 중 · 다시 알림 대기 중
+
+    /// 다시 알림을 기다리는 다리 알람은 앱을 다시 켜도 놓치지 않아, 알람을 지우면 더 울리지 않는다.
+    @Test func deletingAlarmStopsSnoozingBridge() async throws {
+        let item = commuteItem()
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        let off = upcoming(.wednesday)
+        try await store.setDaysOff([off])
+        let date = off.adding(days: 7).date(hour: 7)
+        let bridge = try #require(harness.scheduler.alarms.values.first { $0.schedule == .fixed(date) })
+        harness.scheduler.put(bridge.id, .countdown, .fixed(date))
+        let relaunched = harness.makeStore(now: { date.addingTimeInterval(120) })
+        relaunched.startObserving()
+        await wait { harness.scheduler.alarms[item.id]?.weekdays == [.monday, .wednesday] }
+        await settle()
+        #expect(harness.scheduler.alarms[bridge.id]?.state == .countdown)
+        try relaunched.delete(item)
+        #expect(harness.scheduler.alarms.isEmpty)
+    }
+
+    /// 매주 반복이 다시 알림을 기다리는 동안 쉬는 날을 지정하면 바로 반영하지 못했다고 알리고, 끝나면 반영한다.
+    @Test func dayOffIsAppliedAfterSnoozeEnds() async throws {
+        let item = commuteItem()
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        harness.scheduler.put(item.id, .countdown)
+        await #expect(throws: AlarmStore.StoreError.alarmActive) { try await store.setDaysOff([upcoming(.wednesday)]) }
+        #expect(harness.scheduler.alarms[item.id]?.state == .countdown)
+        harness.scheduler.put(item.id)
+        harness.scheduler.send()
+        await wait { harness.scheduler.alarms[item.id]?.weekdays == [.monday] }
+        #expect(fixed(harness).count == DayOffPlan.bridgeWeeks)
+    }
+
+    /// 매주 반복을 되돌리지 못하는 동안에는 그 요일을 잇는 다리 알람을 취소하지 않는다.
+    @Test func bridgesStayUntilWeeklyIsRestored() async throws {
+        let item = commuteItem()
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        try await store.setDaysOff([upcoming(.wednesday)])
+        harness.scheduler.alarms[item.id]?.state = .countdown
+        try? await store.setDaysOff([])
+        #expect(fixed(harness).count == DayOffPlan.bridgeWeeks)
+        harness.scheduler.alarms[item.id]?.state = .scheduled
+        harness.scheduler.send()
+        await wait { harness.scheduler.alarms[item.id]?.weekdays == [.monday, .wednesday] }
+        await wait { fixed(harness).isEmpty }
+    }
+
+    /// 앱을 켤 때 등록을 맞추느라 다시 알림을 취소하지 않는다.
+    @Test func launchKeepsSnoozingWeekly() async throws {
+        let item = commuteItem()
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        let off = upcoming(.wednesday)
+        try await store.setDaysOff([off])
+        harness.scheduler.alarms[item.id]?.state = .countdown
+        let relaunched = harness.makeStore(now: { off.adding(days: 1).date(hour: 12) })
+        relaunched.startObserving()
+        await wait { harness.scheduler.isObserved }
+        await settle()
+        #expect(harness.scheduler.alarms[item.id]?.state == .countdown)
+        #expect(!fixed(harness).isEmpty)
+    }
+
+    /// 매주 반복 없이 다리 알람만 있는 알람도 사운드를 바꾼다.
+    @Test func replaceSoundWithBridgesOnly() async throws {
+        let item = commuteItem("출근", [.wednesday])
+        let harness = try Harness(items: [item])
+        let store = await harness.makeObservingStore()
+        try await store.setDaysOff([upcoming(.wednesday)])
+        let before = Set(harness.scheduler.alarms.keys), dates = fixed(harness)
+        await store.replaceSound(.bell, with: .systemDefault)
+        #expect(fixed(harness) == dates)
+        #expect(Set(harness.scheduler.alarms.keys).isDisjoint(with: before))
+    }
 }

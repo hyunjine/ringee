@@ -179,6 +179,8 @@ struct DaysOffView: View {
             do {
                 try await store.setDaysOff(selection)
                 dismiss()
+            } catch AlarmStore.StoreError.alarmActive {
+                errorMessage = "지금 울리거나 다시 알림을 기다리는 출근 알람이 있어요. 그 알람을 끈 뒤 링링을 다시 열면 쉬는 날이 반영돼요."
             } catch {
                 // 저장은 됐지만 일부 알람에 반영하지 못했다. 알린 뒤 닫는다.
                 errorMessage = "일부 출근 알람은 쉬는 날에도 울릴 수 있습니다. 앱을 다시 열면 다시 시도합니다."
